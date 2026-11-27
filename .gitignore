@@ -1,0 +1,8 @@
+.build/
+.tools/
+dist/
+*.har
+*.keystore
+*.p12
+*.pass
+__pycache__/
