@@ -1,32 +1,40 @@
-# GID 提取 1.1.0
+# GID 提取 1.1.4
 
-独立 Android 离线工具。从 Reqable HAR 或完整 Protobuf HEX 中，按消息头的 `friendpb` 命名空间识别目标消息，提取已验证结构的好友 GID、昵称和等级，并保留完整原始报文供检查。
+面向 QQ Farm 的独立 Android 离线 GID 提取工具。从 Reqable HAR 或完整 Protobuf HEX 中，按消息头的 `friendpb` 命名空间识别目标消息，提取已验证结构的好友 GID、昵称和等级，并保留完整原始报文供检查。
 
-1.1.0 使用 Java、`AppCompatActivity` 和 Google Material Components **1.12.0** 的真实 Material 3 控件；不使用 Compose、Gradle 或 WebView。包名仍为 `app.offline.friendhar`，版本号为 `1.1.0`，versionCode 为 `2`。界面与历史功能升级保持业务解析核心 [Core.java](<src/app/offline/friendhar/Core.java>) 的文件字节不变。
+应用使用 Java、`AppCompatActivity` 和 Google Material Components **1.12.0** 的真实 Material 3 控件；不使用 Compose、Gradle 或 WebView。包名仍为 `app.offline.friendhar`，版本号为 `1.1.4`，versionCode 为 `6`。
+
+1.1.4 在主页导入区下方、结果区上方新增「最新 WSS 登录 code」卡片：预览当前 HAR 中最新 WSS 连接的 `code`，点按查看完整内容，点击复制按钮直接复制完整 code；仅含登录 URL、没有 WebSocket 帧或 GID 的 HAR 也能提取。最新连接不含可用 code 时不回退旧凭证。设置的「应用版本」下方新增离线、可滚动的更新日志，记录 1.1.0 至 1.1.4 的主要变化。
+
+1.1.3 将贡献条目的通用图标替换为各自 GitHub 账号的真实圆形头像，随安装包内置，打开时不联网。头像直径按姓名文字行高的 2.5 倍计算，限制在 48–80 dp，配合 16 dp 图文间距；姓名、贡献说明与 GitHub 账号分层排列，文字可自动换行、弹窗可滚动。`2034974607` 打开 <https://github.com/2034974607>；`OpenAI`（保留 `GPT-6.1-Sol · AI 辅助开发` 标注）打开 <https://github.com/openai>。GitHub 仓库已重命名为 <https://github.com/2034974607/qq-farm-gid-extractor>，应用入口同步新地址，仍使用 GitHub 官方 Invertocat 标志。三处固定链接均交给外部浏览器或能够处理该地址的应用打开；无法打开时显示可选择复制的地址。1.1.4 仅在 [Core.java](<src/app/offline/friendhar/Core.java>) 的 HAR 元数据读取中增加 code 与连接时间处理；原好友协议、Protobuf、GID 提取规则保持。[HistoryStore.java](<src/app/offline/friendhar/HistoryStore.java>) 与 1.1.3 逐字节一致。
 
 ## 使用
 
 底部导航分为「提取」「历史」「设置」。
 
 1. 在「提取」首页粘贴完整 HEX 或 HAR JSON，点击「开始提取」；也可通过「导入 HAR」打开系统文件选择器，选择已保存在手机本地的文件。大 HAR 建议从文件导入，避免把整份 JSON 放入输入框。
-2. HEX 支持连续数字、空格/换行分隔和 `0x` 前缀。只有完整、已验证的好友响应封包会产生 GID；其他有效 Protobuf 可以查看字段和报文。普通 HTTP/HTTPS 链接会明确提示不联网读取，也不会把链接或任意数字猜成 GID。
-3. 查看 GID 结果，逐条独立复制；也可选择逗号或换行分隔，复制全部或前 500 个 GID，或通过系统文件选择器导出 TXT。去重汇总与全部出现记录、按等级排序及来源信息均保留。
-4. 原始报文入口保留连接、方向、类型和方法筛选，以及字段树、文本、完整 HEX 的查看、复制和 TXT 导出。批量导出逐条保留原顺序和重复报文；大内容可以分页查看，分页不缩短导出内容。连接数、扫描数、目标消息数等详细统计仍可查看。
-5. 成功提取非空 GID 后，「历史」保存该次去重 GID，可查看、复制、导出 TXT 或删除记录；历史不会恢复原始报文或昵称。设置中的「清理历史记录」须确认后执行；释放当前解析结果与清理历史是两个独立操作。
-6. 「设置」提供跟随系统、浅色和深色主题。动态取色开关只在 `DynamicColors` 判断设备支持时显示；不支持的设备继续使用应用主题。
+2. 导入 HAR 后，输入区下方显示最新 WSS 连接的登录 code。点按预览可查看完整内容，右侧按钮一键复制完整值（不附加 URL、引号、空白或换行）。连接时间完整有效时按 `startedDateTime` 选最新，时间相同取后出现的连接；任何 WSS 连接缺少有效时间时，统一按 HAR 条目顺序取最后一条。缺失或无效 code 会显示不可用，不使用更早的凭证。HEX 没有登录 URL，卡片明确提示不适用。
+3. HEX 支持连续数字、空格/换行分隔和 `0x` 前缀。只有完整、已验证的好友响应封包会产生 GID；其他有效 Protobuf 可以查看字段和报文。普通 HTTP/HTTPS 链接会明确提示不联网读取，也不会把链接或任意数字猜成 GID。
+4. 查看 GID 结果，逐条独立复制；也可选择逗号或换行分隔，复制全部或前 500 个 GID，或通过系统文件选择器导出 TXT。去重汇总与全部出现记录、按等级排序及来源信息均保留。
+5. 原始报文入口保留连接、方向、类型和方法筛选，以及字段树、文本、完整 HEX 的查看、复制和 TXT 导出。批量导出逐条保留原顺序和重复报文；大内容可以分页查看，分页不缩短导出内容。连接数、扫描数、目标消息数等详细统计仍可查看。
+6. 成功提取非空 GID 后，「历史」保存该次去重 GID，可查看、复制、导出 TXT 或删除记录；历史不会恢复原始报文或昵称。设置中的「清理历史记录」须确认后执行；释放当前解析结果与清理历史是两个独立操作。
+7. 「设置」提供跟随系统、浅色和深色主题。动态取色开关只在 `DynamicColors` 判断设备支持时显示；不支持的设备继续使用应用主题。
+8. 「设置 → 贡献人员」中，每个条目显示对应账号的本地圆形头像，头像与文字整行均可点击：`2034974607` 打开个人 GitHub 主页；`OpenAI` 打开官方 GitHub 主页，并保留 `GPT-6.1-Sol · AI 辅助开发` 标注。「设置 → GitHub 仓库」使用 GitHub 标志，在外部应用打开固定仓库地址。链接不包含 HAR、HEX、GID 或历史记录，外部浏览器的联网行为由浏览器处理。
+9. 「设置 → 更新日志」可离线查看当前与历史版本的主要改动，弹窗可滚动并选择复制文字。应用版本记录不代表对应版本已在 GitHub 发布。
 
 ## 界面实现
 
-界面使用 Material 3 的 Surface / Surface Container 颜色角色、16 dp 圆角卡片、Material 文本输入框、Filled 按钮、底部导航和 Snackbar。图标来自 Google 官方 **Material Symbols Rounded**，以本地 Android 矢量资源打包。页面切换采用轻量动画，处理系统栏和键盘 Insets，返回行为接入 `OnBackPressedDispatcher`。
+界面使用 Material 3 的 Surface / Surface Container 颜色角色、16 dp 圆角卡片、Material 文本输入框、Filled 按钮、底部导航和 Snackbar。常规图标来自 Google 官方 **Material Symbols Rounded**；GitHub 仓库链接使用 [GitHub 官方 Invertocat 标志](https://brand.github.com/foundations/logo)，保持原始轮廓与比例，浅色模式显示黑色、深色模式显示白色。这些图标以本地 Android 矢量资源打包；GitHub 标志的来源与校验值见 [GitHub-Mark.txt](<licenses/GitHub-Mark.txt>)。贡献人员头像以原始 JPG / PNG 文件内置，使用 Material `ShapeableImageView` 圆形裁剪与细描边，不做主题染色；头像来源、获取日期与 SHA-256 见 [Contributor-Avatars.txt](<licenses/Contributor-Avatars.txt>)。页面切换采用轻量动画，处理系统栏和键盘 Insets，返回行为接入 `OnBackPressedDispatcher`。
 
 外观偏好单独保存在名为 `appearance` 的 SharedPreferences 文件中，不与 GID 历史混存。动态取色属于设备能力相关功能，是否显示开关与实际效果仍需在目标设备验证。
 
 ## 离线与数据
 
 - APK 不声明任何权限，包括 INTERNET、存储读取或存储写入权限。文件输入、TXT 输出由用户通过系统文档选择器明确授权；粘贴的 HAR JSON 和 HEX 在本机解析。
-- 不带服务器、广告、统计 SDK、网页资源或云端解析。Material、AndroidX 及所需图标随安装包提供，安装后不下载解析器、界面库或字体。
-- 原始 HAR 不作为应用资源打包，也不包含在源码压缩包中。普通链接不会触发下载或联网读取。
+- 不带服务器、广告、统计 SDK、网页资源或云端解析。Material、AndroidX 及所需图标随安装包提供，安装后不下载解析器、界面库、字体或贡献头像；头像仅随新版安装包更新。
+- 原始 HAR 不作为应用资源打包，也不包含在源码压缩包中。输入框中的普通链接不会触发下载或联网读取；仅用户点击设置页的固定 GitHub 仓库或贡献人员链接时调用外部应用打开，不附带解析数据。
 - **原始报文及完整解析结果仍只保存在应用进程内存中**，横竖屏切换保留，进程结束后需重新导入；原有保留机制未改。释放当前结果不删除历史，清理历史不影响当前结果、系统剪贴板或已导出文件。
+- WSS 登录 code 仅保留在当前解析模型中，清空结果、新模型替换或进程结束后不恢复；不写入 GID 历史、日志或系统恢复状态，不自动附加到报文 / GID 导出。HAR 输入草稿也不写入系统恢复状态；旋转仍通过内存中的 Store 保留。code 是登录凭证，请勿分享。复制的是完整值，设置敏感剪贴板标记；复制后由系统剪贴板单独管理，应用不自动清空用户剪贴板。
 - **本地历史持久化保存去重 GID**，并附稳定记录 ID、提取时间和 `HAR` / `HEX` 来源标签；不保存昵称、等级、原始 HAR、原始报文、HEX 内容、URL 或凭据。
 - 历史最多保留 **20 次**、已提交文件最多 **8 MiB**；每次最多 **200000 个**合法 GID。达到数量或字节限额时按最旧的完整记录淘汰，不悄悄截断最新结果。原子提交期间会短暂产生额外临时文件；进程被强制终止可能遗留未提交临时文件，它们不会被读取为历史。
 - 历史使用有大小与数量界限的紧凑存储、校验和及原子替换。损坏、截断或超限文件会保留并报告；新增、删除、清空都不会把损坏历史静默覆盖为空。历史故障不妨碍当前结果继续复制或导出。
@@ -35,7 +43,7 @@
 
 ## 识别规则与准确性
 
-- 扫描 `log.entries` 中 `request.url` 使用 WSS 的连接；解析 `_webSocketMessages` 的 `payload.type=3` 和 Base64 `payload.buffer`。不保存、显示请求 URL 的查询参数。
+- 扫描 `log.entries` 中 `request.url` 使用 WSS 的连接；解析 `_webSocketMessages` 的 `payload.type=3` 和 Base64 `payload.buffer`。仅提取最新 WSS 的 `code` 与有限的连接时间；不保留完整 URL 或其他查询参数。code 按 UTF-8 严格百分号解码一次，保留字面量 `+`；空、重复、非法编码或超过 8192 字符的 code 不可用，不影响原 GID 解析。
 - 外层字段 1 为包头，头字段 1/2/3/4 分别用于服务/方法/消息类型/序列。按服务名称的完整点分段 `friendpb` 识别，不使用固定字节偏移或字符串包含。
 - 好友提取限已验证的响应方法 `SyncAll` / `GetGameFriends`，响应体字段 2 内重复字段 1 的记录；记录字段 1（GID）、3（UTF-8 昵称）、6（等级）必须完整符合类型。GID 范围遵循样例规则 **10000..4000000000**；超出范围保留报文并提示，不猜测新映射。GID 不等同于已确认的 QQ 号。
 - 使用 BigInteger 保留 uint64 精度。未知字段只显示编号与 wire 类型；字段树中自动探测出的嵌套结构明确标为未确认推断。二进制或字符串预览可能缩略，完整 HEX 及完整 HEX 导出不缩略。
@@ -87,7 +95,7 @@ python3 build.py --test-only --test-har /path/to/capture.har
 
 测试使用 JDK 17；历史存储故障注入依赖该版本仍支持的 SecurityManager。无私有样例时可直接使用 `python3 build.py --test-only` 运行合成数据测试。
 
-成功构建后的目标输出为 `dist/FriendHAR-Offline-1.1.0.apk`。升级需保持包名与原本地签名，构建脚本会复用 `.build/local-signing.p12` 及 `.build/local-signing.pass`；密钥不存在时会新建本地签名。请保管已有密钥和密码，新目录生成的新签名不能直接覆盖安装旧签名应用。源码包不包含这些私钥或密码。
+成功构建后的目标输出为 `dist/FriendHAR-Offline-1.1.4.apk`。升级需保持包名与原本地签名，构建脚本会复用 `.build/local-signing.p12` 及 `.build/local-signing.pass`；密钥不存在时会新建本地签名。请保管已有密钥和密码，新目录生成的新签名不能直接覆盖安装旧签名应用。源码包不包含这些私钥或密码。
 
 APK 和验收说明核实完成后，可用 [package_release.py](<tools/package_release.py>) 生成交付包：
 
@@ -95,19 +103,21 @@ APK 和验收说明核实完成后，可用 [package_release.py](<tools/package_
 python3 tools/package_release.py
 ```
 
-目标源码归档为 `dist/FriendHAR-Offline-1.1.0-source.zip`，另附验收说明和版本专属 `FriendHAR-Offline-1.1.0-SHA256SUMS.txt`。归档包含公共源码、资源、构建脚本、公共依赖 lock / 校验信息、图标来源和上游 LICENSE / NOTICE；排除 `.tools/`、`.build/`、缓存二进制、签名密钥、密码和原始 HAR。源码归档不内嵌 APK。尚无最终安装包时，可用 `python3 tools/package_release.py --source-only` 生成仅供源码审计的 preview，该预览不作为正式交付物。
+目标源码归档为 `dist/FriendHAR-Offline-1.1.4-source.zip`，另附验收说明和版本专属 `FriendHAR-Offline-1.1.4-SHA256SUMS.txt`。归档包含公共源码、资源、构建脚本、公共依赖 lock / 校验信息、图标来源和上游 LICENSE / NOTICE；排除 `.tools/`、`.build/`、缓存二进制、签名密钥、密码和原始 HAR。源码归档不内嵌 APK。尚无最终安装包时，可用 `python3 tools/package_release.py --source-only` 生成仅供源码审计的 preview，该预览不作为正式交付物。
 
 ## 验证状态与验收边界
 
-本轮原始样例的核心 JVM 测试已通过 **345 条断言**：2 条 WSS 连接、268 条扫描消息、14 条目标消息（7 请求 / 7 响应）、41 次好友记录、10 个不同 GID；目标完整字节共 11138。原始字节到 HEX 再还原保持一致。该测试在 JDK 17 禁止所有 SocketPermission 的环境中执行，仅输出数量和结论，不输出真实 GID、昵称或凭据。
+1.1.4 本轮仅使用纯合成数据验证 WSS code、排序、编码与边界，并回归资源映射、原核心与历史存储。实际测试和最终 APK 的签名、零权限及字节校验结果见[验收说明](<验收说明.md>)。核心与历史测试在禁止 `SocketPermission` 的 JDK 17 环境执行。新增卡片、复制、更新日志及外部浏览器往返仍需实机验证。
+
+1.1.0 发布时，原始样例的核心 JVM 测试已通过 **345 条断言**：2 条 WSS 连接、268 条扫描消息、14 条目标消息（7 请求 / 7 响应）、41 次好友记录、10 个不同 GID；目标完整字节共 11138。原始字节到 HEX 再还原保持一致。该测试在 JDK 17 禁止所有 SocketPermission 的环境中执行，仅输出数量和结论，不输出真实 GID、昵称或凭据。
 
 [HistoryStoreTest.java](<tests/HistoryStoreTest.java>) 的独立 main 测试及禁止 SocketPermission 的测试均已通过，覆盖往返、重载、删除、清空、损坏文件保留、输入与磁盘限额、完整最大结果、路径防护、提交失败和并发读取。并发相关断言数随执行调度变化，不作为固定验收数。
 
-**1.1.0 APK 已完整构建成功**，大小为 5,035,151 字节（约 4.8 MiB），签名 v2 / v3 与 zipalign 校验通过，从最终 APK 核对包名、versionCode 2 / versionName 1.1.0 和零权限；签名证书与 1.0.0 一致。SHA-256 为 `e7df6237754d715392dbb488d1ae6336de75073e4475b2d4ef4f3819b91ae1a2`。
+历史参考：**1.1.0 APK 已完整构建成功**，大小为 5,035,151 字节（约 4.8 MiB），签名 v2 / v3 与 zipalign 校验通过，从最终 APK 核对包名、versionCode 2 / versionName 1.1.0 和零权限；签名证书与 1.0.0 一致。SHA-256 为 `e7df6237754d715392dbb488d1ae6336de75073e4475b2d4ef4f3819b91ae1a2`。
 
 资源重建的 22 项 Python 测试通过。完整依赖字节码的资源引用审计覆盖 58 个 JAR、5729 个类和 2384 个运行时 R 字段，校验 146 组最终 styleable 数组与索引；仅忽略 26 个无引用的过期传递资源字段。Material 和 AndroidX 的 R 类采用同一次 AAPT2 最终链接的资源值与 styleable 索引，避免旧 AAR 临时资源顺序错配。相关实现位于 [resource_symbols.py](<tools/resource_symbols.py>)，测试位于 [test_resource_symbols.py](<tests/test_resource_symbols.py>)。
 
-编译仍有依赖注解 `RestrictTo.Scope` 解析警告、兼容 API 弃用提示和 JDK 17 测试 SecurityManager 弃用提示；它们未阻止本轮编译和回归。**尚未安装或完成实机验收**。飞行模式下的界面、系统选择器、剪贴板、系统返回手势、键盘、小屏布局、旋转恢复、主题与动态取色效果仍需在目标设备测试。辅助弹窗不保证旋转后自动重开；进程回收后不恢复解析模型，输入草稿仅在不超过 32768 字符时保存。完整边界与操作步骤见[验收说明](<验收说明.md>)。
+编译仍有依赖注解 `RestrictTo.Scope` 解析警告、兼容 API 弃用提示和 JDK 17 测试 SecurityManager 弃用提示；它们未阻止本轮编译和回归。**尚未安装或完成实机验收**。飞行模式下的界面、系统选择器、剪贴板、系统返回手势、键盘、小屏布局、旋转恢复、主题与动态取色效果仍需在目标设备测试。辅助弹窗不保证旋转后自动重开；进程回收后不恢复解析模型，只有不超过 32768 字符、仅含 HEX 字符、`x` / `X` 与 ASCII 空白的草稿会写入恢复状态；允许未输入完的 HEX，HAR（包括 BOM 前缀）、URL、其他文本和登录 code 不写入。完整边界与操作步骤见[验收说明](<验收说明.md>)。
 
 ## 构建所依据的官方资料
 

@@ -26,8 +26,8 @@ BUILD = ROOT / '.build'
 TOOLS = ROOT / '.tools'
 DIST = ROOT / 'dist'
 APP_PACKAGE = 'app.offline.friendhar'
-APP_VERSION = '1.1.0'
-APP_VERSION_CODE = '2'
+APP_VERSION = '1.1.4'
+APP_VERSION_CODE = '6'
 
 
 def command(args, **kwargs):

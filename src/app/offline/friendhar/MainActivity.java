@@ -12,6 +12,8 @@ import com.google.android.material.checkbox.MaterialCheckBox;
 import com.google.android.material.color.DynamicColors;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.imageview.ShapeableImageView;
+import com.google.android.material.shape.RelativeCornerSize;
 import com.google.android.material.navigation.NavigationBarView;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.snackbar.Snackbar;
@@ -123,6 +125,11 @@ public final class MainActivity extends AppCompatActivity {
     private boolean resumed;
     private AlertDialog historyDialog;
     private static final int ALL_FLOW = Integer.MIN_VALUE;
+    private static final String CONTRIBUTOR_SELF = "2034974607";
+    private static final String CONTRIBUTOR_AI = "GPT-6.1-Sol";
+    private static final String CONTRIBUTOR_SELF_URL = "https://github.com/2034974607";
+    private static final String CONTRIBUTOR_AI_URL = "https://github.com/openai";
+    private static final String REPOSITORY_URL = "https://github.com/2034974607/qq-farm-gid-extractor";
 
     private Store store;
     private boolean destroyed;
@@ -136,6 +143,11 @@ public final class MainActivity extends AppCompatActivity {
     private LinearLayout root;
     private TextView status;
     private TextView summary;
+    private TextView loginCodeValue;
+    private TextView loginCodeHint;
+    private LinearLayout loginCodeDetails;
+    private MaterialButton copyLoginCodeButton;
+    private AlertDialog loginCodeDialog;
     private TextView messageCount;
     private TextView friendCount;
     private ProgressBar progress;
@@ -193,7 +205,9 @@ public final class MainActivity extends AppCompatActivity {
             store.draft = state.getString("draft", "");
             store.inputExpanded = state.getBoolean("inputExpanded", true);
             store.pickerOpen = state.getBoolean("pickerOpen", false);
-            store.feedback = state.getBoolean("draftTooLarge", false)
+            store.feedback = state.getBoolean("sensitiveDraftOmitted", false)
+                    ? "界面已恢复。非 HEX 草稿可能含登录凭证，未写入恢复状态，请重新导入或粘贴。"
+                    : state.getBoolean("draftTooLarge", false)
                     ? "界面已恢复。大段输入和解析数据已被系统回收，请重新粘贴或导入。"
                     : "界面已恢复。若解析数据已被系统回收，请重新导入文件。";
         }
@@ -226,11 +240,23 @@ public final class MainActivity extends AppCompatActivity {
         out.putBoolean("newline", store.newline);
         out.putBoolean("inputExpanded", store.inputExpanded);
         out.putBoolean("pickerOpen", store.pickerOpen);
-        // Keep the saved-state transaction bounded; never copy large raw inputs into the Bundle.
+        // HAR drafts may contain login credentials: keep them only in the retained Store.
         boolean draftTooLarge = store.draft.length() > MAX_STATE_DRAFT_CHARS;
+        boolean sensitiveDraft = !draftTooLarge && !isRestorableHexDraft(store.draft);
         out.putBoolean("draftTooLarge", draftTooLarge);
-        if (!draftTooLarge) out.putString("draft", store.draft);
+        out.putBoolean("sensitiveDraftOmitted", sensitiveDraft);
+        if (!draftTooLarge && !sensitiveDraft) out.putString("draft", store.draft);
         super.onSaveInstanceState(out);
+    }
+
+    private static boolean isRestorableHexDraft(String value) {
+        // Whitelist partial HEX only; JSON (including BOM-prefixed HAR), URLs and other text stay in memory.
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') && !(c >= 'A' && c <= 'F')
+                    && c != 'x' && c != 'X' && c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\f') return false;
+        }
+        return true;
     }
 
     @Override protected void onResume() {
@@ -247,6 +273,7 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onDestroy() {
         destroyed = true;
         if (snackbar != null) snackbar.dismiss();
+        closeLoginCode();
         if (historyDialog != null) {
             historyDialog.setOnDismissListener(null);
             historyDialog.dismiss();
@@ -292,6 +319,7 @@ public final class MainActivity extends AppCompatActivity {
         homePage.setPadding(dp(16), 0, dp(16), 0);
         homePage.setId(View.generateViewId());
         homePage.addView(buildInputArea(), new LinearLayout.LayoutParams(-1, -2));
+        homePage.addView(buildLoginCodeCard(), new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout resultHeading = row();
         summary = text("准备开始", 18, TEXT);
@@ -409,6 +437,104 @@ public final class MainActivity extends AppCompatActivity {
         return area;
     }
 
+    private View buildLoginCodeCard() {
+        LinearLayout content = column();
+        content.setPadding(dp(12), dp(8), dp(8), dp(8));
+        LinearLayout line = row();
+        loginCodeDetails = column();
+        loginCodeDetails.setMinimumHeight(dp(48));
+        loginCodeDetails.setGravity(Gravity.CENTER_VERTICAL);
+        loginCodeDetails.setPadding(dp(4), 0, dp(8), 0);
+        TextView title = text("最新 WSS 登录 code", 14, TEXT);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        loginCodeDetails.addView(title);
+        loginCodeValue = text("导入 HAR 后显示", 14, MUTED);
+        loginCodeValue.setTypeface(Typeface.MONOSPACE);
+        loginCodeValue.setMaxLines(1);
+        loginCodeValue.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        loginCodeValue.setSaveEnabled(false);
+        loginCodeValue.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        loginCodeDetails.addView(loginCodeValue);
+        loginCodeDetails.setOnClickListener(v -> showLoginCode());
+        loginCodeDetails.setFocusable(true);
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        loginCodeDetails.setBackgroundResource(ripple.resourceId);
+        line.addView(loginCodeDetails, new LinearLayout.LayoutParams(0, -2, 1));
+        copyLoginCodeButton = iconButton(R.drawable.ic_content_copy, "复制完整登录 code", v -> copyLoginCode());
+        line.addView(copyLoginCodeButton);
+        content.addView(line);
+        loginCodeHint = text("", 12, MUTED);
+        loginCodeHint.setPadding(dp(4), dp(2), dp(4), 0);
+        content.addView(loginCodeHint);
+        return card(content);
+    }
+
+    private void renderLoginCode() {
+        Model model = store.model;
+        Core.Result result = model == null ? null : model.result;
+        boolean available = result != null && !result.latestWssCode.isEmpty();
+        boolean busy = store.active != null || store.pickerOpen;
+        loginCodeValue.setText(available ? result.latestWssCode : model == null ? "导入 HAR 后显示"
+                : !model.harSource ? "HEX 不含 WSS 请求地址" : result.latestWssEntryIndex < 0
+                ? "未找到 WSS 连接" : "最新连接未含可用 code");
+        loginCodeValue.setTextColor(available ? TEXT : MUTED);
+        loginCodeDetails.setEnabled(available && !busy);
+        loginCodeDetails.setContentDescription(available ? "最新 WSS 登录 code，点按查看完整内容"
+                : "最新 WSS 登录 code，" + loginCodeValue.getText());
+        copyLoginCodeButton.setEnabled(available && !busy);
+        loginCodeHint.setVisibility(result != null && result.latestWssEntryIndex >= 0 ? View.VISIBLE : View.GONE);
+        if (result != null && result.latestWssEntryIndex >= 0) {
+            loginCodeHint.setText("连接 " + result.latestWssConnection
+                    + (result.latestWssTimeOrdered ? " · 按连接时间" : " · 时间不全，按文件顺序")
+                    + (available ? " · 点按查看\n登录凭证仅本次保留，请勿分享" : "\n不使用较早连接的旧凭证"));
+        }
+    }
+
+    private void showLoginCode() {
+        Model model = store.model;
+        if (store.active != null || store.pickerOpen || model == null || model.result.latestWssCode.isEmpty()) return;
+        closeLoginCode();
+        ScrollView scroll = new ScrollView(this);
+        TextView value = text(model.result.latestWssCode, 16, TEXT);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setPadding(dp(24), dp(12), dp(24), dp(16));
+        // Use the dedicated copy button so every copy carries the sensitive-content flag.
+        value.setSaveEnabled(false);
+        scroll.setSaveEnabled(false);
+        scroll.addView(value, new ScrollView.LayoutParams(-1, -2));
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this).setTitle("完整 WSS 登录 code")
+                .setView(scroll).setNegativeButton("关闭", null)
+                .setPositiveButton("复制 code", (d, which) -> copyLoginCode()).create();
+        loginCodeDialog = dialog;
+        dialog.setOnDismissListener(d -> { if (loginCodeDialog == dialog) loginCodeDialog = null; });
+        dialog.show();
+    }
+
+    private void closeLoginCode() {
+        if (loginCodeDialog == null) return;
+        loginCodeDialog.setOnDismissListener(null);
+        loginCodeDialog.dismiss();
+        loginCodeDialog = null;
+    }
+
+    private void copyLoginCode() {
+        Model model = store.model;
+        if (store.active != null || store.pickerOpen || model == null || model.result.latestWssCode.isEmpty()) return;
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard == null) { notice("系统剪贴板暂不可用"); return; }
+            ClipData clip = ClipData.newPlainText("WSS 登录 code", model.result.latestWssCode);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            clipboard.setPrimaryClip(clip);
+            notice("登录 code 已完整复制");
+        } catch (RuntimeException failure) {
+            notice("复制未完成，请检查系统剪贴板后重试");
+        }
+    }
+
     private void renderInputExpansion() {
         if (store.model == null) store.inputExpanded = true;
         inputContent.setVisibility(store.inputExpanded ? View.VISIBLE : View.GONE);
@@ -517,12 +643,15 @@ public final class MainActivity extends AppCompatActivity {
         sectionLabel(content, "数据与隐私");
         LinearLayout data = column();
         data.addView(settingRow(R.drawable.ic_delete, "清理历史记录", "仅清理本机保存的 GID 历史", v -> confirmClearHistory()));
-        data.addView(settingRow(R.drawable.ic_shield, "离线与数据说明", "无网络权限，不上传抓包和提取结果", v -> showSelectable("离线与数据", "HAR、HEX 和 GID 提取均在设备本机完成。应用不声明网络或存储权限，不含广告、统计或云端接口。\n\n历史记录只保存提取时间、HAR / HEX 类型及去重 GID；不保存原始报文、请求地址、昵称和凭据。最多保存 20 次记录及 8 MiB，达到限额时移除最旧的完整记录。清理历史不影响当前解析结果或已导出的文件。\n\n剪贴板和主动导出的 TXT 可能包含个人数据，请妥善保管。GID 不代表已经确认的 QQ 号。")));
+        data.addView(settingRow(R.drawable.ic_shield, "离线与数据说明", "无网络权限，不上传抓包和提取结果", v -> showSelectable("离线与数据", "HAR、HEX 和 GID 提取均在设备本机完成。应用不声明网络或存储权限，不含广告、统计或云端接口。\n\n历史记录只保存提取时间、HAR / HEX 类型及去重 GID；不保存原始报文、请求地址、昵称和凭据。最多保存 20 次记录及 8 MiB，达到限额时移除最旧的完整记录。清理历史不影响当前解析结果或已导出的文件。\n\n首页显示最新 WSS 连接 URL 中的 code。连接时间完整时按时间选最新，否则按 HAR 文件顺序选最后一条；最新连接没有可用 code 时不使用旧凭证。code 仅保留于当前解析模型，不写入历史或恢复状态，HAR 输入草稿也不写入恢复状态。清空当前结果或进程结束后需重新导入。\n\n登录 code 是游戏登录凭证，请勿分享。点击复制时仅复制完整 code，并标记为敏感剪贴板内容；剪贴板由系统单独管理。主动导出的 TXT 也可能包含个人数据，请妥善保管。GID 不代表已经确认的 QQ 号。\n\n点击设置页的 GitHub 仓库入口或贡献人员条目时，将对应的固定 GitHub 地址交给外部浏览器或应用打开，不附带 HAR、HEX、GID 或历史记录。")));
         addCard(content, data);
         sectionLabel(content, "应用");
         LinearLayout about = column();
         about.addView(settingRow(R.drawable.ic_info, "应用版本", appVersion(), v -> showAbout()));
+        about.addView(settingRow(R.drawable.ic_history, "更新日志", "查看本版与历史版本的改动", v -> showChangelog()));
         about.addView(settingRow(R.drawable.ic_code, "关于 GID 提取", "使用说明与开源许可", v -> showAbout()));
+        about.addView(settingRow(R.drawable.ic_info, "贡献人员", CONTRIBUTOR_SELF + "、OpenAI（" + CONTRIBUTOR_AI + "）", v -> showContributors()));
+        about.addView(settingRow(R.drawable.ic_github, "GitHub 仓库", "github.com/2034974607/qq-farm-gid-extractor\n在外部浏览器或应用中打开", v -> openGitHub("GitHub 仓库", REPOSITORY_URL)));
         addCard(content, about);
         TextView footnote = text("本机处理 · 无广告 · 无网络权限", 12, MUTED);
         footnote.setGravity(Gravity.CENTER);
@@ -548,9 +677,82 @@ public final class MainActivity extends AppCompatActivity {
         catch (android.content.pm.PackageManager.NameNotFoundException ignored) { return "未知版本"; }
     }
 
+    private void showContributors() {
+        LinearLayout content = column();
+        content.setPadding(dp(8), 0, dp(8), dp(8));
+        content.addView(contributorRow(R.drawable.avatar_2034974607, CONTRIBUTOR_SELF,
+                "项目贡献", "@2034974607",
+                v -> openGitHub(CONTRIBUTOR_SELF + " 的 GitHub 主页", CONTRIBUTOR_SELF_URL)));
+        content.addView(contributorRow(R.drawable.avatar_openai, "OpenAI",
+                CONTRIBUTOR_AI + " · AI 辅助开发", "@openai",
+                v -> openGitHub("OpenAI 的 GitHub 主页", CONTRIBUTOR_AI_URL)));
+        TextView hint = text("点击条目，在外部浏览器或应用中打开 GitHub 主页", 12, MUTED);
+        hint.setPadding(dp(16), dp(8), dp(16), dp(8));
+        content.addView(hint);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        new MaterialAlertDialogBuilder(this).setTitle("贡献人员")
+                .setView(scroll).setPositiveButton("关闭", null).show();
+    }
+
+    private View contributorRow(int avatar, String name, String role, String handle,
+            View.OnClickListener action) {
+        LinearLayout item = row();
+        item.setPadding(dp(16), dp(16), dp(16), dp(16));
+        item.setMinimumHeight(dp(88));
+
+        TextView title = text(name, 16, TEXT);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        // Roughly 2.5 title lines; cap growth to leave room for text on narrow screens.
+        int diameter = Math.max(dp(48), Math.min(dp(80), Math.round(title.getLineHeight() * 2.5f)));
+        ShapeableImageView portrait = new ShapeableImageView(this);
+        portrait.setShapeAppearanceModel(portrait.getShapeAppearanceModel().toBuilder()
+                .setAllCornerSizes(new RelativeCornerSize(.5f)).build());
+        portrait.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        portrait.setImageResource(avatar);
+        portrait.setStrokeColor(ColorStateList.valueOf(OUTLINE));
+        portrait.setStrokeWidth(dp(1));
+        portrait.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(diameter, diameter);
+        avatarParams.setMarginEnd(dp(16));
+        item.addView(portrait, avatarParams);
+
+        LinearLayout labels = column();
+        labels.addView(title);
+        TextView description = text(role, 13, MUTED);
+        description.setPadding(0, dp(2), 0, 0);
+        labels.addView(description);
+        TextView profile = text("GitHub · " + handle + " ↗", 12, TEAL);
+        profile.setPadding(0, dp(4), 0, 0);
+        labels.addView(profile);
+        labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        item.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+        android.util.TypedValue selectable = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, selectable, true);
+        item.setBackgroundResource(selectable.resourceId);
+        item.setOnClickListener(action);
+        item.setFocusable(true);
+        item.setContentDescription(name + "，" + role + "，GitHub " + handle + "，打开 GitHub 主页");
+        return item;
+    }
+
+    private void openGitHub(String title, String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            showSelectable(title, "无法打开外部浏览器或其他可处理应用，请手动复制以下地址：\n\n"
+                    + url);
+        }
+    }
+
+    private void showChangelog() {
+        showSelectable("更新日志", getString(R.string.update_log));
+    }
+
     private void showAbout() {
         new MaterialAlertDialogBuilder(this).setTitle("GID 提取 · " + appVersion())
-                .setMessage("从 Reqable HAR 或完整 HEX 提取已验证的好友 GID，查看原始报文。\n\n只支持现有已验证协议，不把任意数字猜测成 GID，也不会联网读取粘贴的链接。\n\n界面：Google Material Components / Material 3\n图标：Material Symbols Rounded\n\n原始报文只保留在本次进程中；历史仅保存去重 GID。")
+                .setMessage("从 Reqable HAR 或完整 HEX 提取已验证的好友 GID，查看原始报文。\n\n只支持现有已验证协议，不把任意数字猜测成 GID，也不会联网读取粘贴的链接。\n\n界面：Google Material Components / Material 3\n图标：Material Symbols Rounded；GitHub 标志来自 GitHub 官方资源\n贡献头像：对应 GitHub 账号的公开头像，随安装包离线提供\n\n原始报文与 WSS 登录 code 只保留在本次进程中；HAR 草稿不写入恢复状态，历史仅保存去重 GID。")
                 .setNeutralButton("开源许可", (dialog, which) -> showLicenses())
                 .setPositiveButton("知道了", null).show();
     }
@@ -867,6 +1069,7 @@ public final class MainActivity extends AppCompatActivity {
         boolean busy = store.active != null;
         boolean picking = store.pickerOpen;
         if (boundModel != store.model || boundFilter == null) {
+            closeLoginCode();
             boundModel = store.model;
             bindFilters();
             boundFriends = null;
@@ -882,6 +1085,7 @@ public final class MainActivity extends AppCompatActivity {
         updateInputState();
         Model model = store.model;
         renderInputExpansion();
+        renderLoginCode();
         summary.setText(model == null ? "提取结果" : "已提取 " + model.unique.size() + " 个 GID");
         summary.setContentDescription(model == null ? "提取结果，尚未导入" : "成功提取 " + model.unique.size() + " 个去重 GID，详细统计在更多菜单中");
         int warningCount = model == null ? 0 : model.result.warnings.size();
@@ -1320,7 +1524,11 @@ public final class MainActivity extends AppCompatActivity {
     private View settingRow(int icon, String title, String description, View.OnClickListener action) {
         LinearLayout row = row(); row.setPadding(dp(16), dp(14), dp(16), dp(14)); row.setMinimumHeight(dp(72));
         android.widget.ImageView symbol = new android.widget.ImageView(this);
-        symbol.setImageResource(icon); symbol.setImageTintList(ColorStateList.valueOf(MUTED));
+        int iconColor = icon == R.drawable.ic_github
+                ? ((getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                        == Configuration.UI_MODE_NIGHT_YES ? Color.WHITE : Color.BLACK)
+                : MUTED;
+        symbol.setImageResource(icon); symbol.setImageTintList(ColorStateList.valueOf(iconColor));
         symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(24), dp(24)); iconParams.rightMargin = dp(16);
         row.addView(symbol, iconParams);
@@ -1508,6 +1716,7 @@ public final class MainActivity extends AppCompatActivity {
     /** Immutable derived view; constructed by the worker, never sorting Core's source list. */
     private static final class Model {
         final Core.Result result;
+        final boolean harSource;
         final List<Core.Message> messages;
         final List<Core.Friend> occurrences;
         final List<Core.Friend> unique;
@@ -1516,8 +1725,9 @@ public final class MainActivity extends AppCompatActivity {
         final Map<String, Core.Message> sources;
         final int requests, responses, pushes, unknown;
         final long bytes;
-        Model(Core.Result result, Job job) throws IOException {
+        Model(Core.Result result, Job job, boolean harSource) throws IOException {
             this.result = result;
+            this.harSource = harSource;
             messages = Collections.unmodifiableList(new ArrayList<>(result.messages));
             job.check();
             unique = Collections.unmodifiableList(Core.uniqueFriends(result.friends));
@@ -1812,7 +2022,7 @@ public final class MainActivity extends AppCompatActivity {
                         result = Core.readHar(reader);
                         job.check();
                     } finally { job.resource = null; }
-                    Model parsed = new Model(result, job);
+                    Model parsed = new Model(result, job, true);
                     return new Outcome(parsed, importSummary(parsed, false), "HAR");
                 }
             });
@@ -1822,7 +2032,7 @@ public final class MainActivity extends AppCompatActivity {
             start("正在解析完整 HEX", false, new Work() {
                 @Override public Outcome run(Job job) throws Exception {
                     job.check();
-                    Model parsed = new Model(Core.readHex(input), job);
+                    Model parsed = new Model(Core.readHex(input), job, false);
                     return new Outcome(parsed, importSummary(parsed, true), "HEX");
                 }
             });
@@ -1831,13 +2041,15 @@ public final class MainActivity extends AppCompatActivity {
         void importHarText(final String input) {
             start("正在解析 HAR 文本", false, job -> {
                 job.check();
-                Model parsed = new Model(Core.readHar(new java.io.StringReader(input)), job);
+                Model parsed = new Model(Core.readHar(new java.io.StringReader(input)), job, true);
                 job.check();
                 return new Outcome(parsed, importSummary(parsed, false), "HAR");
             });
         }
 
         static String importSummary(Model model, boolean manual) {
+            if (model.messages.isEmpty() && !model.result.latestWssCode.isEmpty())
+                return "已提取最新 WSS 登录 code；未发现可保留的好友报文。";
             if (model.messages.isEmpty()) return manual ? "未产生可查看的报文。请检查完整 HEX。" : "读取完成，但未找到可保留的目标报文；查看解析提示或检查 HAR 的 WebSocket 数据。";
             if (model.unique.isEmpty()) return "解析完成；未发现已验证好友。报文仍可查看、复制完整 HEX 或导出。";
             return "解析完成：" + model.messages.size() + " 条报文，" + model.unique.size() + " 位去重好友。";

@@ -28,6 +28,7 @@ public final class CoreTest {
         testExtraction();
         testCollections();
         testHar();
+        testLatestWssCode();
         testJsonFailures();
         testStreamingSkip();
         testFrameLimit();
@@ -242,6 +243,105 @@ public final class CoreTest {
         check(result.warnings.size() <= 64, "warnings bounded");
     }
 
+    private static void testLatestWssCode() throws Exception {
+        String ordered = har(codeEntry("wss://synthetic.invalid/?code=first", "2026-01-01T10:00:00+02:00", true, false)
+                + "," + codeEntry("ws://synthetic.invalid/?code=ignored", "2026-01-01T12:00:00Z", true, false)
+                + "," + codeEntry("wss://synthetic.invalid/?code=second", "2026-01-01T09:00:00Z", false, true)
+                + "," + codeEntry("WSS://synthetic.invalid/?code=third", "2026-01-01T09:00:00+00:00", true, false));
+        Core.Result result = Core.readHar(new StringReader(ordered));
+        eq(3, result.connections, "WSS code entries without frames count as connections");
+        equal("third", result.latestWssCode, "absolute newest timestamp and later same-instant entry win");
+        equal("2026-01-01T09:00:00+00:00", result.latestWssTimestamp, "selected timestamp preserved");
+        eq(3, result.latestWssEntryIndex, "selected absolute HAR entry index");
+        eq(3, result.latestWssConnection, "selected 1-based WSS connection");
+        check(result.latestWssTimeOrdered, "all valid timezone timestamps use time ordering");
+        eq(0, result.scanned, "code extraction does not require WebSocket frames");
+
+        result = Core.readHar(new StringReader(har(codeEntry("wss://synthetic.invalid/?code=old", "2026-01-01T12:00:00Z", true, false)
+                + "," + codeEntry("wss://synthetic.invalid/?code=latest%ZZ", "2026-01-01T13:00:00Z", false, false))));
+        equal("", result.latestWssCode, "invalid latest code never falls back to an older credential");
+        eq(1, result.latestWssEntryIndex, "invalid latest code still selects its connection");
+        check(result.latestWssTimeOrdered, "invalid code does not invalidate timestamp ordering");
+
+        result = Core.readHar(new StringReader(har(codeEntry("wss://synthetic.invalid/?code=older", "2026-01-01T13:00:00Z", true, false)
+                + "," + codeEntry("wss://synthetic.invalid/?code=last", "not-a-time", false, false))));
+        equal("last", result.latestWssCode, "invalid time selects final WSS by capture order");
+        equal("not-a-time", result.latestWssTimestamp, "fallback retains bounded original time text");
+        eq(1, result.latestWssEntryIndex, "capture-order fallback selects last WSS entry");
+        check(!result.latestWssTimeOrdered, "one invalid time disables time ordering for every connection");
+        result = Core.readHar(new StringReader(har(codeEntry("wss://synthetic.invalid/?code=first", "2026-01-01T13:00:00Z", true, false)
+                + "," + codeEntry("wss://synthetic.invalid/?code=missing-time", null, false, false))));
+        equal("missing-time", result.latestWssCode, "missing time uses common capture-order fallback");
+        check(!result.latestWssTimeOrdered, "missing time disables time ordering");
+        result = Core.readHar(new StringReader(har(codeEntry("wss://synthetic.invalid/?code=long-time",
+                repeat('t', 129), false, false))));
+        check(!result.latestWssTimeOrdered, "timestamp above 128 characters is invalid");
+        equal("", result.latestWssTimestamp, "overlong timestamp is not retained partially");
+
+        result = Core.readHar(new StringReader(har(codeEntry(
+                "wss://synthetic.invalid/path?other=ignore&code=a+b%2Bc%26d%3De%E4%B8%AD", "2026-01-01T00:00:00Z", false, true))));
+        equal("a+b+c&d=e中", result.latestWssCode, "strict percent UTF-8 decode preserves plus and encoded separators");
+        result = Core.readHar(new StringReader(har(codeEntry(
+                "wss://synthetic.invalid/path?c%6Fde=decoded-key", "2026-01-01T00:00:00Z", false, false))));
+        equal("decoded-key", result.latestWssCode, "query key percent decoding is strict and case-sensitive");
+        result = Core.readHar(new StringReader(har("{\"startedDateTime\":\"2026-01-01T00:00:00Z\",\"request\":{\"url\":\"wss://synthetic.invalid/?co\\u0064e=x%2By\"}}")));
+        equal("x+y", result.latestWssCode, "escaped JSON URL is decoded before query parsing");
+        String[][] queryPositions = {
+            {"wss://synthetic.invalid/?code=first&other=value", "first"},
+            {"wss://synthetic.invalid/?before=value&code=middle&after=value", "middle"},
+            {"wss://synthetic.invalid/?before=value&code=last", "last"},
+            {"wss://synthetic.invalid/?&code=empty-params&&other=value", "empty-params"}
+        };
+        for (String[] sample : queryPositions) {
+            result = Core.readHar(new StringReader(har(codeEntry(sample[0], "2026-01-01T00:00:00Z", false, false))));
+            equal(sample[1], result.latestWssCode, "unrelated query equals and empty parameters preserve code");
+            eq(1, result.connections, "WSS connection counter increments");
+        }
+
+        String[] badUrls = {
+            "wss://synthetic.invalid/?code=",
+            "wss://synthetic.invalid/?code=a&code=b",
+            "wss://synthetic.invalid/?code=%",
+            "wss://synthetic.invalid/?code=%ZZ",
+            "wss://synthetic.invalid/?code=%C0%AF",
+            "wss://synthetic.invalid/?code=%E4%B8",
+            "wss://synthetic.invalid/?code=" + repeat('x', 8193),
+            "wss://synthetic.invalid/?" + repeat('x', 129) + "=not-code",
+            "wss://synthetic.invalid/code=path?other=value#code=fragment",
+            "wss://synthetic.invalid/?other=code#code=fragment"
+        };
+        for (String url : badUrls) {
+            result = Core.readHar(new StringReader(har(codeEntry("wss://synthetic.invalid/?code=stale", "2026-01-01T00:00:00Z", true, false)
+                    + "," + codeEntry(url, "2026-01-01T00:01:00Z", false, false))));
+            equal("", result.latestWssCode, "latest empty, duplicate, invalid, oversized or absent code never falls back");
+            eq(2, result.connections, "invalid latest code does not disrupt WSS parsing");
+            eq(1, result.latestWssEntryIndex, "invalid latest code remains selected");
+            check(result.latestWssTimeOrdered, "invalid code does not affect valid time");
+        }
+        result = Core.readHar(new StringReader(har(codeEntry("https://synthetic.invalid/?code=http", "2026-01-01T00:00:00Z", true, false)
+                + "," + codeEntry("ws://synthetic.invalid/?code=ws", "2026-01-01T00:01:00Z", false, false))));
+        eq(0, result.connections, "HTTP and WS request credentials are ignored");
+        equal("", result.latestWssCode, "non-WSS inputs leave credential empty");
+        eq(-1, result.latestWssEntryIndex, "no WSS entry has no source index");
+        check(!result.latestWssTimeOrdered, "no WSS entry has no time ordering");
+        result = Core.readHex("08 01");
+        equal("", result.latestWssCode, "HEX result has no WSS credential");
+        equal("", result.latestWssTimestamp, "HEX result has no WSS timestamp");
+        eq(-1, result.latestWssEntryIndex, "HEX result source index default");
+        eq(0, result.latestWssConnection, "HEX result connection default");
+        check(!result.latestWssTimeOrdered, "HEX result ordering default");
+
+        rejects(new Checked() { public void run() throws Exception {
+            Core.readHar(new StringReader(har("{\"request\":{\"url\":\"wss://one/\"},\"request\":{\"url\":\"wss://two/\"}}")));
+        } }, "duplicate request remains structurally invalid");
+        rejects(new Checked() { public void run() throws Exception {
+            Core.readHar(new StringReader(har("{\"request\":{\"url\":\"wss://one/\",\"url\":\"wss://two/\"}}")));
+        } }, "duplicate request url remains structurally invalid");
+        rejects(new Checked() { public void run() throws Exception {
+            Core.readHar(new StringReader(har("{\"request\":{\"url\":\"wss://one/\"},\"startedDateTime\":\"2026-01-01T00:00:00Z\",\"startedDateTime\":\"2026-01-02T00:00:00Z\"}")));
+        } }, "duplicate startedDateTime remains structurally invalid");
+    }
+
     private static void testJsonFailures() throws Exception {
         String[] inputs = {"", "[]", "{}", "{\"log\":{}}", "{\"log\":{\"entries\":null}}",
                 "{\"log\":{\"entries\":[]}} trailing", "{\"log\":{\"entries\":[],}}",
@@ -274,6 +374,12 @@ public final class CoreTest {
         eq(1, result.friends.size(), "valid WSS after huge body retained");
         check(reader.maxRead <= 8192, "bounded reader buffer");
         check(reader.repeated == 24 * 1024 * 1024, "huge body fully consumed");
+        String urlPrefix = "{\"log\":{\"entries\":[{\"request\":{\"url\":\"wss://synthetic.invalid/";
+        String urlSuffix = "?code=tail\"}}]}}";
+        RepeatingReader longUrl = new RepeatingReader(urlPrefix, 'x', 4 * 1024 * 1024, urlSuffix);
+        result = Core.readHar(longUrl);
+        equal("tail", result.latestWssCode, "query after very long URL path extracted without URL retention");
+        check(longUrl.maxRead <= 8192, "long URL stays within bounded reader buffer");
     }
 
     private static void testFrameLimit() throws Exception {
@@ -314,6 +420,27 @@ public final class CoreTest {
             try { Core.readHar(cancelling); }
             catch (InterruptedIOException expected) { interrupted = true; }
             check(interrupted, "interrupt during reader import cancelled");
+        } finally { Thread.interrupted(); }
+        final String longUrlHar = har(codeEntry("wss://synthetic.invalid/" + repeat('x', 20000)
+                + "?code=tail", "2026-01-01T00:00:00Z", false, false));
+        Reader cancellingUrl = new Reader() {
+            int position;
+            boolean interrupted;
+            public int read(char[] out, int offset, int length) {
+                if (position >= longUrlHar.length()) return -1;
+                int count = Math.min(length, longUrlHar.length() - position);
+                longUrlHar.getChars(position, position + count, out, offset);
+                position += count;
+                if (!interrupted) { interrupted = true; Thread.currentThread().interrupt(); }
+                return count;
+            }
+            public void close() { }
+        };
+        try {
+            boolean interrupted = false;
+            try { Core.readHar(cancellingUrl); }
+            catch (InterruptedIOException expected) { interrupted = true; }
+            check(interrupted, "interrupt during long URL scanning cancels promptly");
         } finally { Thread.interrupted(); }
     }
 
@@ -405,6 +532,45 @@ public final class CoreTest {
         String request = "\"request\":{\"url\":\"wss://synthetic.invalid/?secret=not-retained\"}";
         String messages = "\"_webSocketMessages\":[" + frames + "]";
         return messagesFirst ? "{" + messages + "," + request + "}" : "{" + request + "," + messages + "}";
+    }
+    private static String codeEntry(String url, String timestamp, boolean requestFirst, boolean withFrames) {
+        String request = "\"request\":{\"method\":\"GET\",\"headers\":[],\"url\":" + jsonString(url) + "}";
+        String date = timestamp == null ? null : "\"startedDateTime\":" + jsonString(timestamp);
+        String frames = withFrames ? "\"_webSocketMessages\":[]" : null;
+        List<String> fields = new ArrayList<String>();
+        if (requestFirst) {
+            fields.add(request);
+            if (frames != null) fields.add(frames);
+            if (date != null) fields.add(date);
+        } else {
+            if (frames != null) fields.add(frames);
+            if (date != null) fields.add(date);
+            fields.add(request);
+        }
+        StringBuilder out = new StringBuilder("{");
+        for (int i = 0; i < fields.size(); i++) {
+            if (i != 0) out.append(',');
+            out.append(fields.get(i));
+        }
+        return out.append('}').toString();
+    }
+    private static String jsonString(String text) {
+        StringBuilder out = new StringBuilder(text.length() + 2).append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"' || c == '\\') out.append('\\').append(c);
+            else if (c == '\n') out.append("\\n");
+            else if (c == '\r') out.append("\\r");
+            else if (c == '\t') out.append("\\t");
+            else if (c < 32) out.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) c));
+            else out.append(c);
+        }
+        return out.append('"').toString();
+    }
+    private static String repeat(char c, int count) {
+        char[] chars = new char[count];
+        Arrays.fill(chars, c);
+        return new String(chars);
     }
     private static String har(String entries) { return "{\"log\":{\"entries\":[" + entries + "]}}"; }
 

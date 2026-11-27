@@ -1,0 +1,33 @@
+Contributor profile avatars
+===========================
+
+Retrieved on 2026-11-27 from the corresponding public GitHub accounts via
+GitHub's public user API. These image files are bundled locally only to
+identify the linked contributor profiles in the Contributions dialog.
+The application never fetches or refreshes avatars at runtime.
+
+2034974607
+  Profile: https://github.com/2034974607
+  API: https://api.github.com/users/2034974607
+  GitHub account ID: 116661775
+  Image: https://avatars.githubusercontent.com/u/116661775?v=4&s=256
+  Local resource: res/drawable-nodpi/avatar_2034974607.jpg
+  Original dimensions: 256 x 256; original JPEG bytes: 10148
+  SHA-256: 3c1887853117f582438267ebd0b329783aeaeedfcd6f9516cb419848692f0e34
+
+OpenAI
+  Profile: https://github.com/openai
+  API: https://api.github.com/users/openai
+  GitHub account ID: 14957082
+  Image: https://avatars.githubusercontent.com/u/14957082?v=4&s=256
+  Local resource: res/drawable-nodpi/avatar_openai.png
+  Original dimensions: 200 x 200; original PNG bytes: 4174
+  SHA-256: a4c36896a019505b19414a21f1c2faa1cbfad20af7df81ad09769040d395a9a5
+
+The downloaded image bytes and colors are preserved. Android displays them
+with a circular view clip, center crop and a subtle theme outline. Public
+profile avatars may change upstream; bundled images are a dated snapshot.
+
+Avatar artwork and associated marks remain the property of their respective
+owners. This source record does not relicense them under Apache-2.0 or grant
+trademark rights. See GitHub-Mark.txt for the separate repository-link icon.

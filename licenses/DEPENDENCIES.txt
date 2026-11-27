@@ -1,4 +1,4 @@
-FriendHAR 1.1.0 - third-party runtime dependency notices
+FriendHAR - third-party runtime dependency notices
 
 The following official libraries are bundled in this APK.
 Apache License 2.0 text is included in Apache-2.0.txt.

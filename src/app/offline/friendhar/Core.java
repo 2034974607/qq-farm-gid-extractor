@@ -10,6 +10,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -33,6 +36,11 @@ public final class Core {
     private static final int MAX_DESCRIPTION = 8 * 1024 * 1024;
     private static final int MAX_SERVICE_BYTES = 1024;
     private static final int MAX_METHOD_BYTES = 256;
+    private static final int MAX_WSS_CODE_CHARS = 8192;
+    private static final int MAX_QUERY_KEY_CHARS = 128;
+    private static final int MAX_CODE_RAW_CHARS = MAX_WSS_CODE_CHARS * 9;
+    private static final int MAX_QUERY_KEY_RAW_CHARS = MAX_QUERY_KEY_CHARS * 3;
+    private static final int MAX_HAR_TIMESTAMP_CHARS = 128;
     private static final BigInteger MIN_ID = BigInteger.valueOf(10000);
     private static final BigInteger MAX_ID = new BigInteger("4000000000");
 
@@ -41,6 +49,9 @@ public final class Core {
         public List<Message> messages = new ArrayList<Message>();
         public List<Friend> friends = new ArrayList<Friend>();
         public List<String> warnings = new ArrayList<String>();
+        public String latestWssCode = "", latestWssTimestamp = "";
+        public int latestWssEntryIndex = -1, latestWssConnection = 0;
+        public boolean latestWssTimeOrdered = false;
     }
 
     public static final class Message {
@@ -604,6 +615,117 @@ public final class Core {
         }
     }
 
+    private static String decodeQueryComponent(String raw, int maxChars) {
+        if (raw.length() > maxChars * 9) return null;
+        StringBuilder out = new StringBuilder(Math.min(raw.length(), maxChars));
+        for (int i = 0; i < raw.length();) {
+            char c = raw.charAt(i);
+            if (c == '%') {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                while (i < raw.length() && raw.charAt(i) == '%') {
+                    if (i + 2 >= raw.length()) return null;
+                    int hi = nibble(raw.charAt(i + 1)), lo = nibble(raw.charAt(i + 2));
+                    if (hi < 0 || lo < 0) return null;
+                    bytes.write((hi << 4) | lo);
+                    i += 3;
+                }
+                String decoded;
+                try {
+                    decoded = StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(CodingErrorAction.REPORT)
+                            .decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+                } catch (CharacterCodingException e) { return null; }
+                if (out.length() + decoded.length() > maxChars) return null;
+                out.append(decoded);
+            } else {
+                if (Character.isHighSurrogate(c)) {
+                    if (i + 1 >= raw.length() || !Character.isLowSurrogate(raw.charAt(i + 1))) return null;
+                    if (out.length() + 2 > maxChars) return null;
+                    out.append(c).append(raw.charAt(i + 1));
+                    i += 2;
+                } else {
+                    if (Character.isLowSurrogate(c) || out.length() >= maxChars) return null;
+                    out.append(c);
+                    i++;
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** Consumes a URL once and retains only a bounded candidate code, never the URL or other parameters. */
+    private static final class UrlQuery implements StringSink {
+        final StringBuilder prefix = new StringBuilder(6);
+        final StringBuilder name = new StringBuilder();
+        final StringBuilder value = new StringBuilder();
+        boolean query, fragment, valuePart, keyOverflow, valueOverflow;
+        boolean codeSeen, duplicateCode, codeValid;
+        boolean wss;
+        String code = "";
+
+        @Override public void accept(char c) {
+            if (prefix.length() < 6) prefix.append(c);
+            if (fragment) return;
+            if (!query) {
+                if (c == '#') fragment = true;
+                else if (c == '?') query = true;
+                return;
+            }
+            if (c == '#') {
+                finishParameter();
+                query = false;
+                fragment = true;
+            } else if (c == '&') finishParameter();
+            else if (c == '=' && !valuePart) {
+                valuePart = true;
+                String decoded = keyOverflow ? null : decodeQueryComponent(name.toString(), MAX_QUERY_KEY_CHARS);
+                codeSeenForCurrent = decoded != null && decoded.equals("code");
+            } else if (valuePart) {
+                if (codeSeenForCurrent) {
+                    if (value.length() < MAX_CODE_RAW_CHARS) value.append(c);
+                    else valueOverflow = true;
+                }
+            } else {
+                if (name.length() < MAX_QUERY_KEY_RAW_CHARS) name.append(c);
+                else keyOverflow = true;
+            }
+        }
+
+        boolean codeSeenForCurrent;
+
+        void finish() {
+            if (query) finishParameter();
+            wss = prefix.toString().equalsIgnoreCase("wss://");
+        }
+
+        void finishParameter() {
+            String decoded = keyOverflow ? null : decodeQueryComponent(name.toString(), MAX_QUERY_KEY_CHARS);
+            boolean isCode = valuePart ? codeSeenForCurrent : decoded != null && decoded.equals("code");
+            if (isCode) {
+                if (codeSeen) {
+                    duplicateCode = true;
+                    codeValid = false;
+                    code = "";
+                } else {
+                    codeSeen = true;
+                    String decodedValue = valuePart && !valueOverflow
+                            ? decodeQueryComponent(value.toString(), MAX_WSS_CODE_CHARS) : null;
+                    codeValid = decodedValue != null && !decodedValue.isEmpty();
+                    code = codeValid ? decodedValue : "";
+                }
+            }
+            name.setLength(0);
+            value.setLength(0);
+            valuePart = false;
+            keyOverflow = false;
+            valueOverflow = false;
+            codeSeenForCurrent = false;
+        }
+
+        String code() { return wss && codeSeen && !duplicateCode && codeValid ? code : ""; }
+    }
+
     private static final class Frame {
         int flow = -1;
         String timestamp = "";
@@ -613,6 +735,8 @@ public final class Core {
 
     private static final class Entry {
         Boolean wss;
+        String code = "", startedDateTime = "";
+        boolean timestampTooLong;
         int count, decoded, malformed, retained, friends;
         List<Message> messages = new ArrayList<Message>();
         List<String> warnings = new ArrayList<String>();
@@ -622,7 +746,12 @@ public final class Core {
         final Json j;
         final Result result = new Result();
         int entries, framesVisited, retained;
-        boolean logSeen, entriesSeen;
+        int wssConnections, fallbackEntry = -1, fallbackConnection;
+        String fallbackCode = "", fallbackTimestamp = "";
+        boolean logSeen, entriesSeen, allWssTimesValid = true;
+        Instant latestWssInstant;
+        int timedEntry = -1, timedConnection;
+        String timedCode = "", timedTimestamp = "";
         Har(Reader reader) { j = new Json(reader); }
         Result read() throws IOException {
             j.expect('{');
@@ -636,9 +765,49 @@ public final class Core {
             j.ws();
             if (j.peek() != -1 || !logSeen || !entriesSeen) throw j.error();
             cancelled();
+            selectLatestWss();
             if (result.connections == 0) warning(result, "未找到 WSS 连接；请选择包含 WebSocket 消息的 HAR。");
             else if (result.messages.isEmpty()) warning(result, "未找到 friendpb 目标消息；请检查抓包范围。");
             return result;
+        }
+        void recordWss(Entry e, int entryIndex) {
+            int connection = ++result.connections;
+            wssConnections++;
+            String timestamp = e.timestampTooLong ? "" : e.startedDateTime;
+            fallbackEntry = entryIndex;
+            fallbackConnection = connection;
+            fallbackCode = e.code;
+            fallbackTimestamp = timestamp;
+            Instant instant = null;
+            if (!e.timestampTooLong && !timestamp.isEmpty()) {
+                try { instant = OffsetDateTime.parse(timestamp).toInstant(); }
+                catch (DateTimeParseException ignored) { /* invalid time triggers capture-order fallback */ }
+            }
+            if (instant == null) {
+                allWssTimesValid = false;
+            } else if (latestWssInstant == null || !instant.isBefore(latestWssInstant)) {
+                latestWssInstant = instant;
+                timedEntry = entryIndex;
+                timedConnection = connection;
+                timedCode = e.code;
+                timedTimestamp = timestamp;
+            }
+        }
+        void selectLatestWss() {
+            if (wssConnections == 0) return;
+            if (allWssTimesValid) {
+                result.latestWssTimeOrdered = true;
+                result.latestWssEntryIndex = timedEntry;
+                result.latestWssConnection = timedConnection;
+                result.latestWssCode = timedCode;
+                result.latestWssTimestamp = timedTimestamp;
+            } else {
+                result.latestWssTimeOrdered = false;
+                result.latestWssEntryIndex = fallbackEntry;
+                result.latestWssConnection = fallbackConnection;
+                result.latestWssCode = fallbackCode;
+                result.latestWssTimestamp = fallbackTimestamp;
+            }
         }
         void readLog() throws IOException {
             j.expect('{'); if (j.end('}')) return;
@@ -662,12 +831,28 @@ public final class Core {
         void readEntry(int index) throws IOException {
             cancelled();
             j.expect('{'); Entry e = new Entry();
-            boolean requestSeen = false, messagesSeen = false;
+            boolean requestSeen = false, messagesSeen = false, startedDateTimeSeen = false;
             if (!j.end('}')) do {
                 String key = j.key();
                 if (key.equals("request")) {
                     if (requestSeen) throw j.error();
-                    requestSeen = true; e.wss = readRequest();
+                    requestSeen = true; readRequest(e);
+                } else if (key.equals("startedDateTime")) {
+                    if (startedDateTimeSeen) throw j.error();
+                    startedDateTimeSeen = true;
+                    j.ws();
+                    if (j.peek() == '"') {
+                        final StringBuilder timestamp = new StringBuilder(MAX_HAR_TIMESTAMP_CHARS);
+                        final boolean[] tooLong = new boolean[1];
+                        j.string(new StringSink() {
+                            @Override public void accept(char c) {
+                                if (timestamp.length() < MAX_HAR_TIMESTAMP_CHARS) timestamp.append(c);
+                                else tooLong[0] = true;
+                            }
+                        });
+                        e.startedDateTime = tooLong[0] ? "" : timestamp.toString();
+                        e.timestampTooLong = tooLong[0];
+                    } else j.skip(4);
                 } else if (key.equals("_webSocketMessages")) {
                     if (messagesSeen) throw j.error();
                     messagesSeen = true;
@@ -676,7 +861,7 @@ public final class Core {
                 } else j.skip(4);
             } while (j.next());
             if (!Boolean.TRUE.equals(e.wss)) return;
-            result.connections++;
+            recordWss(e, index);
             if ((long) result.scanned + e.count > MAX_MESSAGES) throw new LimitException("Message limit exceeded; split the HAR");
             result.scanned += e.count;
             result.decoded += e.decoded;
@@ -693,23 +878,22 @@ public final class Core {
                 result.friends.addAll(message.friends);
             }
         }
-        boolean readRequest() throws IOException {
-            j.expect('{'); boolean wss = false, urlSeen = false;
-            if (j.end('}')) return false;
+        void readRequest(Entry entry) throws IOException {
+            j.expect('{'); boolean urlSeen = false;
+            if (j.end('}')) { entry.wss = false; return; }
             do {
                 String key = j.key();
                 if (key.equals("url")) {
                     if (urlSeen) throw j.error();
                     urlSeen = true;
-                    // Only remember five scheme characters. Query strings and credentials are never retained.
-                    final StringBuilder scheme = new StringBuilder(6);
-                    j.string(new StringSink() {
-                        @Override public void accept(char c) { if (scheme.length() < 6) scheme.append(c); }
-                    });
-                    wss = scheme.toString().equalsIgnoreCase("wss://");
+                    UrlQuery url = new UrlQuery();
+                    j.string(url);
+                    url.finish();
+                    entry.wss = url.wss;
+                    entry.code = url.code();
                 } else j.skip(5);
             } while (j.next());
-            return wss;
+            if (!urlSeen) entry.wss = false;
         }
         void readFrames(Entry e, int entryIndex) throws IOException {
             j.expect('['); if (j.end(']')) return;

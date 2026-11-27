@@ -1,0 +1,16 @@
+GitHub Invertocat logo source
+
+Official logo guidelines: https://brand.github.com/foundations/logo
+Official download: https://brand.github.com/GitHub_Logos.zip
+Archive member: GitHub Logos/SVG/GitHub_Invertocat_Black.svg
+Retrieved: 2026-11-27
+Archive SHA-256: e2a67d6cc51d990a52c46c1cf6bcab688db4830982174bca50e0be7a5c2f3194
+SVG SHA-256: 693d7abe6f899646cc2e96856723b45e95f71885a54910b2749f6decdf7e1ee1
+
+The original SVG path is packaged as res/drawable/ic_github.xml, centered
+without stretching or changing the shape. It is displayed in black or white
+for contrast and used only for links to GitHub profiles and the repository.
+
+The GitHub logo is a trademark of GitHub, Inc. This source note does not
+license the GitHub logo under the project's third-party Apache licenses.
+Refer to the official guidelines above for permitted uses and restrictions.

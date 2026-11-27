@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
-VERSION = '1.1.0'
+VERSION = '1.1.4'
 PREFIX = 'FriendHAR-Offline-' + VERSION
 APK = DIST / (PREFIX + '.apk')
 SOURCE = DIST / (PREFIX + '-source.zip')
@@ -142,7 +142,7 @@ def validate_manifest():
     android = '{http://schemas.android.com/apk/res/android}'
     manifest = ET.fromstring((ROOT / 'AndroidManifest.xml').read_bytes())
     if (manifest.get('package') != 'app.offline.friendhar'
-            or manifest.get(android + 'versionCode') != '2'
+            or manifest.get(android + 'versionCode') != '6'
             or manifest.get(android + 'versionName') != VERSION
             or any(node.tag.rsplit('}', 1)[-1].startswith('uses-permission') for node in manifest)):
         raise RuntimeError('Unexpected release identity/version/permissions in manifest')

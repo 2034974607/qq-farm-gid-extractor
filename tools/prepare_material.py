@@ -484,7 +484,7 @@ def dependency_notices(lock):
         license_cache[relative] = licenses
         return licenses
 
-    lines = ['FriendHAR 1.1.0 - third-party runtime dependency notices',
+    lines = ['FriendHAR - third-party runtime dependency notices',
              '', 'The following official libraries are bundled in this APK.',
              'Apache License 2.0 text is included in Apache-2.0.txt.',
              'Upstream LICENSE/NOTICE entries, where supplied, are in dependencies/.',
