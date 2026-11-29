@@ -4,7 +4,7 @@
 
 应用使用 Java、`AppCompatActivity` 和 Google Material Components **1.12.0** 的真实 Material 3 控件；不使用 Compose、Gradle 或 WebView。包名仍为 `app.offline.friendhar`，版本号为 `1.1.8`，versionCode 为 `10`。
 
-1.1.8 改进历史记录批量删除入口：长按任一记录即可进入勾选模式，并自动选中该条；短按切换选择，全选、确认批量删除与退出操作保留。批量删除仍通过单次原子写入更新历史快照。1.1.7 与 1.1.8 均为本地候选构建，尚未发布到 GitHub。
+1.1.8 已在 GitHub 发布：[下载 APK](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8.apk) · [源码包](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8-source.zip) · [验收说明](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8-acceptance.md) · [SHA-256 校验清单](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8-SHA256SUMS.txt) · [完整版本页](https://github.com/2034974607/qq-farm-gid-extractor/releases/tag/v1.1.8)
 
 1.1.6 新增导入后的源文件清理：只有提取到 GID 或可用 code 时才主动提示；展示文件名、GID 数量、code 可用性及本次历史保存状态，用户确认后才删除。结果页保留稍后删除入口；空结果保留输入区，有用结果自动收起。会话内按完整文件内容识别重复导入，支持查看当前结果或已有历史 GID，以及仍然导入。
 
