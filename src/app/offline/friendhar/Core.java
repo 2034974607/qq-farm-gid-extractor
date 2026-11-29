@@ -44,14 +44,70 @@ public final class Core {
     private static final BigInteger MIN_ID = BigInteger.valueOf(10000);
     private static final BigInteger MAX_ID = new BigInteger("4000000000");
 
+    /** Parser-generated format errors use fixed messages and never retain input text. */
+    public enum HarFormatReason {
+        JSON_SYNTAX, MISSING_LOG, MISSING_ENTRIES, INVALID_STRUCTURE
+    }
+
+    public static final class HarFormatException extends IOException {
+        public final HarFormatReason reason;
+        private HarFormatException(HarFormatReason reason) {
+            super(reason == HarFormatReason.MISSING_LOG ? "HAR log object is missing"
+                    : reason == HarFormatReason.MISSING_ENTRIES ? "HAR entries array is missing"
+                    : reason == HarFormatReason.INVALID_STRUCTURE ? "Invalid HAR structure"
+                    : "Invalid HAR JSON; check that the complete file was selected");
+            this.reason = reason;
+        }
+    }
+
     public static final class Result {
+        public enum Diagnosis {
+            NO_WSS_CONNECTION,
+            NO_WEBSOCKET_FRAMES,
+            NO_VALID_BINARY_FRAMES,
+            NO_VALID_PROTOBUF_FRAMES,
+            NO_FRIENDPB_MESSAGES,
+            NO_SUPPORTED_FRIEND_RESPONSE,
+            MALFORMED_FRIEND_MESSAGES,
+            MALFORMED_FRIEND_RECORDS,
+            EMPTY_FRIEND_RESPONSE,
+            FRIENDS_FOUND,
+            FRIENDS_FOUND_WITH_SKIPS
+        }
+
+        // For HAR these count WSS entries only. For HEX they describe the one manual message.
+        // decoded means an accepted binary payload decoded from Base64, not valid Protobuf.
+        // malformed is the legacy combined count of bad frames and bad friend-message groups.
         public int connections, scanned, decoded, malformed;
+        public int invalidBinaryFrames, protobufMessages, invalidProtobufFrames;
+        public int friendServiceMessages, supportedFriendResponses, unsupportedFriendMessages;
+        // validFriendResponses counts supported envelopes with a parseable body, even if records fail.
+        public int validFriendResponses, candidateFriendRecords;
+        public int malformedFriendHeaders, malformedFriendResponses, malformedFriendRecords;
         public List<Message> messages = new ArrayList<Message>();
         public List<Friend> friends = new ArrayList<Friend>();
         public List<String> warnings = new ArrayList<String>();
         public String latestWssCode = "", latestWssTimestamp = "";
         public int latestWssEntryIndex = -1, latestWssConnection = 0;
         public boolean latestWssTimeOrdered = false;
+
+        public Diagnosis diagnosis() {
+            if (connections == 0) return Diagnosis.NO_WSS_CONNECTION;
+            if (scanned == 0) return Diagnosis.NO_WEBSOCKET_FRAMES;
+            if (decoded == 0) return Diagnosis.NO_VALID_BINARY_FRAMES;
+            if (protobufMessages == 0) return Diagnosis.NO_VALID_PROTOBUF_FRAMES;
+            if (friendServiceMessages == 0) return Diagnosis.NO_FRIENDPB_MESSAGES;
+            if (!friends.isEmpty()) {
+                return invalidBinaryFrames > 0 || invalidProtobufFrames > 0 || malformedFriendHeaders > 0
+                        || malformedFriendResponses > 0 || malformedFriendRecords > 0
+                        ? Diagnosis.FRIENDS_FOUND_WITH_SKIPS : Diagnosis.FRIENDS_FOUND;
+            }
+            if (malformedFriendHeaders > 0 || malformedFriendResponses > 0)
+                return Diagnosis.MALFORMED_FRIEND_MESSAGES;
+            if (malformedFriendRecords > 0) return Diagnosis.MALFORMED_FRIEND_RECORDS;
+            if (supportedFriendResponses == 0) return Diagnosis.NO_SUPPORTED_FRIEND_RESPONSE;
+            return Diagnosis.EMPTY_FRIEND_RESPONSE;
+        }
     }
 
     public static final class Message {
@@ -87,6 +143,7 @@ public final class Core {
         result.connections = 1;
         result.scanned = 1;
         result.decoded = 1;
+        result.protobufMessages = 1;
         result.messages.add(message);
         result.friends.addAll(message.friends);
         if (!friendService(message.service)) {
@@ -332,6 +389,8 @@ public final class Core {
             return;
         }
         boolean targetService = friendService(message.service);
+        boolean supportedResponse = false;
+        if (targetService) result.friendServiceMessages++;
         try {
             Field method = singular(h, 2, 2);
             Field type = singular(h, 3, 0);
@@ -347,16 +406,21 @@ public final class Core {
             if (sequence != null) message.sequence = sequence.value.toString();
             if (!targetService) return;
             if (message.type != 2 || !(message.method.equals("SyncAll") || message.method.equals("GetGameFriends"))) {
+                result.unsupportedFriendMessages++;
                 if (message.type == 2) warning(result, "好友服务包含未支持的方法；已保留原始消息。");
                 return;
             }
+            supportedResponse = true;
+            result.supportedFriendResponses++;
             Field body = singular(outer, 2, 2);
             if (body == null) throw new IOException("Missing friend response body");
             List<Field> bodyFields = parse(message.raw, body.start, body.start + body.length, budget);
-            boolean badRecord = false;
+            result.validFriendResponses++;
+            int badRecords = 0;
             for (Field record : bodyFields) {
                 if (record.number != 1) continue;
-                if (record.wire != 2) { badRecord = true; continue; }
+                result.candidateFriendRecords++;
+                if (record.wire != 2) { badRecords++; continue; }
                 try {
                     List<Field> fields = parse(message.raw, record.start, record.start + record.length, budget);
                     Field id = singular(fields, 1, 0);
@@ -364,7 +428,7 @@ public final class Core {
                     Field level = singular(fields, 6, 0);
                     if (id == null || nickname == null || level == null || id.value.compareTo(MIN_ID) < 0
                             || id.value.compareTo(MAX_ID) > 0) {
-                        badRecord = true; continue;
+                        badRecords++; continue;
                     }
                     Friend friend = new Friend();
                     friend.id = id.value.toString();
@@ -379,9 +443,10 @@ public final class Core {
                     message.friends.add(friend);
                 } catch (LimitException e) { throw e; }
                 catch (InterruptedIOException e) { throw e; }
-                catch (IOException e) { badRecord = true; }
+                catch (IOException e) { badRecords++; }
             }
-            if (badRecord) {
+            if (badRecords > 0) {
+                result.malformedFriendRecords += badRecords;
                 result.malformed++;
                 warning(result, "已跳过不符合已验证规则的好友记录；其他有效记录已保留。");
             }
@@ -389,6 +454,8 @@ public final class Core {
         catch (InterruptedIOException e) { throw e; }
         catch (IOException e) {
             if (targetService) {
+                if (supportedResponse) result.malformedFriendResponses++;
+                else result.malformedFriendHeaders++;
                 result.malformed++;
                 warning(result, "好友消息结构无效；原始消息已保留。");
             }
@@ -471,6 +538,7 @@ public final class Core {
     private static final class Json {
         final Reader reader;
         int look = -2, consumed;
+        boolean bomConsumed;
         Json(Reader reader) { this.reader = reader instanceof BufferedReader ? reader : new BufferedReader(reader, 8192); }
         int peek() throws IOException { if (look == -2) look = reader.read(); return look; }
         int take() throws IOException {
@@ -478,10 +546,16 @@ public final class Core {
             if ((++consumed & 4095) == 0) cancelled();
             return c;
         }
-        void ws() throws IOException { while (peek() == ' ' || peek() == '\n' || peek() == '\r' || peek() == '\t') take(); }
+        void ws() throws IOException {
+            if (!bomConsumed && consumed == 0) {
+                bomConsumed = true;
+                if (peek() == '\ufeff') take();
+            }
+            while (peek() == ' ' || peek() == '\n' || peek() == '\r' || peek() == '\t') take();
+        }
         void expect(char c) throws IOException { ws(); if (take() != c) throw error(); }
         boolean end(char c) throws IOException { ws(); if (peek() == c) { take(); return true; } return false; }
-        IOException error() { return new IOException("Invalid HAR JSON; check that the complete file was selected"); }
+        HarFormatException error() { return new HarFormatException(HarFormatReason.JSON_SYNTAX); }
         String string(final int cap) throws IOException {
             final StringBuilder out = new StringBuilder();
             string(new StringSink() {
@@ -738,6 +812,10 @@ public final class Core {
         String code = "", startedDateTime = "";
         boolean timestampTooLong;
         int count, decoded, malformed, retained, friends;
+        int invalidBinaryFrames, protobufMessages, invalidProtobufFrames;
+        int friendServiceMessages, supportedFriendResponses, unsupportedFriendMessages;
+        int validFriendResponses, candidateFriendRecords;
+        int malformedFriendHeaders, malformedFriendResponses, malformedFriendRecords;
         List<Message> messages = new ArrayList<Message>();
         List<String> warnings = new ArrayList<String>();
     }
@@ -748,22 +826,33 @@ public final class Core {
         int entries, framesVisited, retained;
         int wssConnections, fallbackEntry = -1, fallbackConnection;
         String fallbackCode = "", fallbackTimestamp = "";
-        boolean logSeen, entriesSeen, allWssTimesValid = true;
+        boolean logSeen, entriesSeen, invalidStructure, allWssTimesValid = true;
         Instant latestWssInstant;
         int timedEntry = -1, timedConnection;
         String timedCode = "", timedTimestamp = "";
         Har(Reader reader) { j = new Json(reader); }
         Result read() throws IOException {
+            j.ws();
+            if (j.peek() != '{') {
+                j.skip(0);
+                j.ws();
+                if (j.peek() != -1) throw j.error();
+                throw new HarFormatException(HarFormatReason.INVALID_STRUCTURE);
+            }
             j.expect('{');
             if (!j.end('}')) do {
                 String key = j.key();
                 if (key.equals("log")) {
-                    if (logSeen) throw j.error();
+                    if (logSeen) throw new HarFormatException(HarFormatReason.INVALID_STRUCTURE);
                     logSeen = true; readLog();
                 } else j.skip(1);
             } while (j.next());
             j.ws();
-            if (j.peek() != -1 || !logSeen || !entriesSeen) throw j.error();
+            // Validate JSON through the end before reporting absent schema fields.
+            if (j.peek() != -1) throw j.error();
+            if (invalidStructure) throw new HarFormatException(HarFormatReason.INVALID_STRUCTURE);
+            if (!logSeen) throw new HarFormatException(HarFormatReason.MISSING_LOG);
+            if (!entriesSeen) throw new HarFormatException(HarFormatReason.MISSING_ENTRIES);
             cancelled();
             selectLatestWss();
             if (result.connections == 0) warning(result, "未找到 WSS 连接；请选择包含 WebSocket 消息的 HAR。");
@@ -810,16 +899,20 @@ public final class Core {
             }
         }
         void readLog() throws IOException {
+            j.ws();
+            if (j.peek() != '{') { invalidStructure = true; j.skip(1); return; }
             j.expect('{'); if (j.end('}')) return;
             do {
                 String key = j.key();
                 if (key.equals("entries")) {
-                    if (entriesSeen) throw j.error();
+                    if (entriesSeen) throw new HarFormatException(HarFormatReason.INVALID_STRUCTURE);
                     entriesSeen = true; readEntries();
                 } else j.skip(2);
             } while (j.next());
         }
         void readEntries() throws IOException {
+            j.ws();
+            if (j.peek() != '[') { invalidStructure = true; j.skip(2); return; }
             j.expect('['); if (j.end(']')) return;
             do {
                 if (entries >= MAX_MESSAGES) throw new LimitException("HAR entry limit exceeded; split the capture");
@@ -862,6 +955,17 @@ public final class Core {
             } while (j.next());
             if (!Boolean.TRUE.equals(e.wss)) return;
             recordWss(e, index);
+            result.invalidBinaryFrames += e.invalidBinaryFrames;
+            result.protobufMessages += e.protobufMessages;
+            result.invalidProtobufFrames += e.invalidProtobufFrames;
+            result.friendServiceMessages += e.friendServiceMessages;
+            result.supportedFriendResponses += e.supportedFriendResponses;
+            result.unsupportedFriendMessages += e.unsupportedFriendMessages;
+            result.validFriendResponses += e.validFriendResponses;
+            result.candidateFriendRecords += e.candidateFriendRecords;
+            result.malformedFriendHeaders += e.malformedFriendHeaders;
+            result.malformedFriendResponses += e.malformedFriendResponses;
+            result.malformedFriendRecords += e.malformedFriendRecords;
             if ((long) result.scanned + e.count > MAX_MESSAGES) throw new LimitException("Message limit exceeded; split the HAR");
             result.scanned += e.count;
             result.decoded += e.decoded;
@@ -903,6 +1007,7 @@ public final class Core {
                 Frame frame = new Frame();
                 readFrame(frame);
                 if (frame.duplicate || !frame.payloadType || !frame.bufferSeen || frame.raw == null) {
+                    e.invalidBinaryFrames++;
                     e.malformed++;
                     entryWarning(e, "已跳过无效、非二进制或超过 16 MiB 的 WebSocket 帧。");
                 } else {
@@ -917,8 +1022,17 @@ public final class Core {
                     try {
                         Budget budget = new Budget();
                         List<Field> outer = parse(message.raw, 0, message.raw.length, budget);
+                        e.protobufMessages++;
                         inspect(message, outer, budget, local);
                         e.malformed += local.malformed;
+                        e.friendServiceMessages += local.friendServiceMessages;
+                        e.supportedFriendResponses += local.supportedFriendResponses;
+                        e.unsupportedFriendMessages += local.unsupportedFriendMessages;
+                        e.validFriendResponses += local.validFriendResponses;
+                        e.candidateFriendRecords += local.candidateFriendRecords;
+                        e.malformedFriendHeaders += local.malformedFriendHeaders;
+                        e.malformedFriendResponses += local.malformedFriendResponses;
+                        e.malformedFriendRecords += local.malformedFriendRecords;
                         for (String text : local.warnings) entryWarning(e, text);
                         if (friendService(message.service)) {
                             if ((long) retained + e.retained + frame.raw.length > MAX_RETAINED_BYTES) throw new LimitException("Retained messages exceed 64 MiB; split the HAR");
@@ -931,6 +1045,7 @@ public final class Core {
                     } catch (LimitException ex) { throw ex; }
                     catch (InterruptedIOException ex) { throw ex; }
                     catch (IOException ex) {
+                        e.invalidProtobufFrames++;
                         e.malformed++;
                         entryWarning(e, "已跳过结构无效的 Protobuf 帧；其他消息继续导入。");
                     }

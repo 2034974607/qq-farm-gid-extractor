@@ -16,6 +16,9 @@ public final class OfflineTest {
             }
         });
         CoreTest.main(args);
+        PolicyTest.main(new String[0]);
+        ImportFingerprintTest.main(new String[0]);
+        ImportStatusTest.main(new String[0]);
         System.out.println("OFFLINE PASS: all parser tests ran with SocketPermission denied.");
     }
 }

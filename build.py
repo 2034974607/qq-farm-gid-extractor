@@ -26,8 +26,8 @@ BUILD = ROOT / '.build'
 TOOLS = ROOT / '.tools'
 DIST = ROOT / 'dist'
 APP_PACKAGE = 'app.offline.friendhar'
-APP_VERSION = '1.1.4'
-APP_VERSION_CODE = '6'
+APP_VERSION = '1.1.6'
+APP_VERSION_CODE = '8'
 
 
 def command(args, **kwargs):
@@ -63,6 +63,14 @@ def run_tests(test_har):
     test_classes = BUILD / 'tests'
     clean_outputs(test_classes, '.class')
     sources = [ROOT / 'src/app/offline/friendhar/Core.java',
+               ROOT / 'src/app/offline/friendhar/SecurityDisplay.java',
+               ROOT / 'src/app/offline/friendhar/ImportText.java',
+               ROOT / 'src/app/offline/friendhar/ResultText.java',
+               ROOT / 'src/app/offline/friendhar/ImportFingerprint.java',
+               ROOT / 'src/app/offline/friendhar/ImportStatus.java',
+               ROOT / 'tests/ImportFingerprintTest.java',
+               ROOT / 'tests/ImportStatusTest.java',
+               ROOT / 'tests/PolicyTest.java',
                ROOT / 'tests/CoreTest.java', ROOT / 'tests/OfflineTest.java']
     history_test = ROOT / 'tests/HistoryStoreTest.java'
     if history_test.is_file():

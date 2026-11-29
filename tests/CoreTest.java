@@ -1,4 +1,5 @@
 import app.offline.friendhar.Core;
+import app.offline.friendhar.SecurityDisplay;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -29,6 +30,11 @@ public final class CoreTest {
         testCollections();
         testHar();
         testLatestWssCode();
+        testDiagnosticsAndBom();
+        testDiagnosticCounters();
+        testDiagnosticAggregation();
+        testHarFormatErrors();
+        testBomBoundaries();
         testJsonFailures();
         testStreamingSkip();
         testFrameLimit();
@@ -340,6 +346,299 @@ public final class CoreTest {
         rejects(new Checked() { public void run() throws Exception {
             Core.readHar(new StringReader(har("{\"request\":{\"url\":\"wss://one/\"},\"startedDateTime\":\"2026-01-01T00:00:00Z\",\"startedDateTime\":\"2026-01-02T00:00:00Z\"}")));
         } }, "duplicate startedDateTime remains structurally invalid");
+    }
+
+    private static void testDiagnosticsAndBom() throws Exception {
+        Core.Result result = Core.readHar(new StringReader(har("{\"request\":{\"url\":\"https://synthetic.invalid/\"}}")));
+        equal(Core.Result.Diagnosis.NO_WSS_CONNECTION, result.diagnosis(), "diagnosis distinguishes no WSS");
+        result = Core.readHar(new StringReader(har(codeEntry("wss://synthetic.invalid/", null, true, false))));
+        equal(Core.Result.Diagnosis.NO_WEBSOCKET_FRAMES, result.diagnosis(), "diagnosis distinguishes WSS without frames");
+
+        StringBuilder invalidFrames = new StringBuilder();
+        for (int i = 0; i < 80; i++) {
+            if (i != 0) invalidFrames.append(',');
+            invalidFrames.append("{\"payload\":{\"type\":3,\"buffer\":\"!\"}}");
+        }
+        result = Core.readHar(new StringReader(har(entry(invalidFrames.toString(), false))));
+        equal(Core.Result.Diagnosis.NO_VALID_BINARY_FRAMES, result.diagnosis(), "diagnosis distinguishes invalid binary payloads");
+        eq(80, result.malformed, "diagnostic counters do not depend on warning cap");
+        check(result.warnings.size() <= 64, "warning cap remains bounded");
+
+        result = Core.readHar(new StringReader(har(entry(frame(new byte[] {8, 1}, 1, "1"), false))));
+        equal(Core.Result.Diagnosis.NO_FRIENDPB_MESSAGES, result.diagnosis(), "diagnosis distinguishes generic protobuf");
+
+        byte[] unsupported = envelope(SERVICE, "Other", 2, BigInteger.ONE, new byte[0], false);
+        result = Core.readHar(new StringReader(har(entry(frame(unsupported, 1, "1"), false))));
+        equal(Core.Result.Diagnosis.NO_SUPPORTED_FRIEND_RESPONSE, result.diagnosis(), "unsupported friend method identified");
+        eq(1, result.unsupportedFriendMessages, "unsupported friend response counted");
+
+        byte[] empty = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE, new byte[0], false);
+        result = Core.readHar(new StringReader(har(entry(frame(empty, 1, "1"), false))));
+        equal(Core.Result.Diagnosis.EMPTY_FRIEND_RESPONSE, result.diagnosis(), "empty supported response distinguished");
+        eq(1, result.supportedFriendResponses, "supported friend response counted");
+
+        byte[] invalidRecord = b(1, new byte[] {8, 1});
+        byte[] mixed = cat(invalidRecord, b(1, record(12009, "Synthetic", BigInteger.ONE)));
+        byte[] response = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE, mixed, false);
+        result = Core.readHar(new StringReader(har(entry(frame(response, 1, "1"), false))));
+        equal(Core.Result.Diagnosis.FRIENDS_FOUND_WITH_SKIPS, result.diagnosis(), "valid friend survives rejected neighbor with partial diagnosis");
+        eq(1, result.malformedFriendRecords, "invalid verified record counted");
+        eq(1, result.friends.size(), "valid neighbor preserved with invalid record");
+
+        String validHar = har(entry(frame(empty, 1, "1"), false));
+        result = Core.readHar(new StringReader("\ufeff" + validHar));
+        equal(Core.Result.Diagnosis.EMPTY_FRIEND_RESPONSE, result.diagnosis(), "single leading UTF-8 BOM accepted");
+        rejects(new Checked() { public void run() throws Exception {
+            Core.readHar(new StringReader(" " + "\ufeff" + validHar));
+        } }, "BOM after leading whitespace rejected");
+        result = Core.readHex("08 01");
+        equal(Core.Result.Diagnosis.NO_FRIENDPB_MESSAGES, result.diagnosis(), "HEX diagnostic never claims missing WSS");
+
+        for (String code : new String[] {"x", "1234", "12345678", repeat('z', 8192), "中\ud83d\ude00\n"}) {
+            String masked = SecurityDisplay.maskedCode(code);
+            check(!masked.contains(code) && masked.equals("••••••••"), "credential preview is fixed mask");
+        }
+        equal("", SecurityDisplay.maskedCode(""), "empty credential stays empty");
+        equal("", SecurityDisplay.maskedCode(null), "null credential stays empty");
+    }
+
+    private static void testDiagnosticCounters() throws Exception {
+        byte[] good = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE,
+                b(1, record(12011, "Synthetic", BigInteger.ONE)), false);
+        byte[] empty = envelope(SERVICE, "GetGameFriends", 2, BigInteger.ONE, new byte[0], false);
+        byte[] badBody = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE, new byte[] {10, 50}, false);
+        byte[] badHeader = cat(b(1, cat(s(1, SERVICE), s(2, "SyncAll"), v(2, BigInteger.ONE))), b(2, new byte[0]));
+        String badBinary = "{\"payload\":{\"type\":3,\"buffer\":\"!\"}}";
+        String badProto = frame(new byte[] {8}, 1, "1");
+
+        Core.Result result = Core.readHar(new StringReader(har(entry(badProto, true))));
+        eq(1, result.decoded, "invalid Protobuf can still be valid Base64");
+        eq(0, result.protobufMessages, "invalid Protobuf is not counted as a parsed message");
+        eq(1, result.invalidProtobufFrames, "invalid Protobuf has a separate counter");
+        eq(0, result.invalidBinaryFrames, "invalid Protobuf does not imply invalid binary payload");
+        equal(Core.Result.Diagnosis.NO_VALID_PROTOBUF_FRAMES, result.diagnosis(), "invalid Protobuf is not misdiagnosed as no friend service");
+        checkDiagnosticInvariants(result);
+
+        for (int type : new int[] {0, 1, 2, 3}) {
+            byte[] unsupported = envelope(SERVICE, type == 2 ? "Other" : "SyncAll", type,
+                    BigInteger.ONE, new byte[0], false);
+            result = Core.readHex(Core.hex(unsupported));
+            eq(1, result.friendServiceMessages, "unsupported friend envelope is recognized");
+            eq(1, result.unsupportedFriendMessages, "request, push, unknown type or method is counted separately");
+            eq(0, result.supportedFriendResponses, "unsupported friend envelope never counts as a supported response");
+            eq(0, result.validFriendResponses, "unsupported friend envelope never counts as a valid response body");
+            equal(Core.Result.Diagnosis.NO_SUPPORTED_FRIEND_RESPONSE, result.diagnosis(), "unsupported envelope does not imply an empty friend response");
+            checkDiagnosticInvariants(result);
+        }
+
+        result = Core.readHex(Core.hex(badHeader));
+        eq(1, result.friendServiceMessages, "friend service is known despite malformed remaining header");
+        eq(1, result.malformedFriendHeaders, "malformed header counted separately");
+        eq(0, result.malformedFriendResponses, "malformed header cannot claim a supported response body");
+        equal(Core.Result.Diagnosis.MALFORMED_FRIEND_MESSAGES, result.diagnosis(), "malformed header is not misdiagnosed as missing a response");
+        checkDiagnosticInvariants(result);
+
+        byte[] missingBody = b(1, cat(s(1, SERVICE), s(2, "SyncAll"), v(3, BigInteger.valueOf(2))));
+        for (byte[] response : new byte[][] {badBody, missingBody}) {
+            result = Core.readHex(Core.hex(response));
+            eq(1, result.supportedFriendResponses, "supported header counted before body validation");
+            eq(0, result.validFriendResponses, "invalid or missing body is not counted as parsed");
+            eq(1, result.malformedFriendResponses, "body failure is distinct from a record failure");
+            eq(0, result.malformedFriendRecords, "invalid body does not invent a rejected friend record");
+            equal(Core.Result.Diagnosis.MALFORMED_FRIEND_MESSAGES, result.diagnosis(), "invalid body is not an empty response");
+            bytes(response, result.messages.get(0).raw, "invalid friend's outer raw message remains intact");
+            checkDiagnosticInvariants(result);
+        }
+
+        result = Core.readHex(Core.hex(empty));
+        eq(1, result.validFriendResponses, "empty but valid supported response is counted");
+        eq(0, result.candidateFriendRecords, "empty body has no friend candidates");
+        equal(Core.Result.Diagnosis.EMPTY_FRIEND_RESPONSE, result.diagnosis(), "empty supported body is distinguished precisely");
+        checkDiagnosticInvariants(result);
+
+        byte[] invalidUtf8 = cat(v(1, BigInteger.valueOf(12012)), b(3, new byte[] {(byte) 0xC0}), v(6, BigInteger.ONE));
+        byte[] rejectedRecords = cat(v(1, BigInteger.ONE), b(1, new byte[] {8}), b(1, new byte[0]),
+                b(1, record(9999, "Synthetic", BigInteger.ONE)), b(1, invalidUtf8));
+        byte[] rejected = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE, rejectedRecords, false);
+        result = Core.readHex(Core.hex(rejected));
+        eq(5, result.candidateFriendRecords, "all top-level candidate fields counted, including wrong wire type");
+        eq(5, result.malformedFriendRecords, "every rejected candidate counted independently");
+        eq(1, result.validFriendResponses, "valid body with rejected records remains structurally valid");
+        eq(0, result.malformedFriendResponses, "record failures are not response-structure failures");
+        eq(1, result.malformed, "legacy grouped malformed count remains compatible");
+        equal(Core.Result.Diagnosis.MALFORMED_FRIEND_RECORDS, result.diagnosis(), "rejected records are not an empty response");
+        checkDiagnosticInvariants(result);
+
+        result = Core.readHar(new StringReader(har(entry(frame(good, 1, "1"), false))));
+        equal(Core.Result.Diagnosis.FRIENDS_FOUND, result.diagnosis(), "clean successful capture diagnosed");
+        eq(1, result.candidateFriendRecords, "successful candidate is counted");
+        checkDiagnosticInvariants(result);
+        for (String skipped : new String[] {badBinary, badProto, frame(badBody, 1, "1"), frame(badHeader, 1, "1"), frame(rejected, 1, "1")}) {
+            result = Core.readHar(new StringReader(har(entry(skipped + "," + frame(good, 1, "2"), true))));
+            equal(Core.Result.Diagnosis.FRIENDS_FOUND_WITH_SKIPS, result.diagnosis(), "valid neighbors survive every supported skip category");
+            eq(1, result.friends.size(), "skipped data does not fabricate friends");
+            bytes(good, result.messages.get(result.messages.size() - 1).raw, "successful neighbor raw message remains intact");
+            checkDiagnosticInvariants(result);
+        }
+
+        StringBuilder repeated = new StringBuilder();
+        for (int i = 0; i < 80; i++) {
+            if (i != 0) repeated.append(',');
+            repeated.append(frame(rejected, 1, "1"));
+        }
+        result = Core.readHar(new StringReader(har(entry(repeated.toString(), false))));
+        eq(80, result.supportedFriendResponses, "supported response counters exceed warning limit");
+        eq(400, result.malformedFriendRecords, "rejected-record counters exceed warning limit");
+        eq(400, result.candidateFriendRecords, "candidate counters exceed warning limit");
+        eq(64, result.warnings.size(), "warning cap does not truncate typed counters");
+        equal(Core.Result.Diagnosis.MALFORMED_FRIEND_RECORDS, result.diagnosis(), "capped warnings do not change diagnosis");
+        checkDiagnosticInvariants(result);
+
+        result = Core.readHar(new StringReader(har(entry(frame(empty, 1, "1") + "," + frame(badBody, 1, "2"), false))));
+        equal(Core.Result.Diagnosis.MALFORMED_FRIEND_MESSAGES, result.diagnosis(), "empty response cannot mask malformed neighbor");
+        result = Core.readHar(new StringReader(har(codeEntry("wss://synthetic.invalid/?code=synthetic-only", null, true, false))));
+        equal("synthetic-only", result.latestWssCode, "code remains independent from GID diagnosis");
+        equal(Core.Result.Diagnosis.NO_WEBSOCKET_FRAMES, result.diagnosis(), "code-only result retains actionable GID diagnosis");
+    }
+
+    private static void checkDiagnosticInvariants(Core.Result result) {
+        eq(result.scanned, result.decoded + result.invalidBinaryFrames, "payload counters partition scanned frames");
+        eq(result.decoded, result.protobufMessages + result.invalidProtobufFrames, "Protobuf counters partition accepted binary frames");
+        eq(result.friendServiceMessages, result.supportedFriendResponses + result.unsupportedFriendMessages
+                + result.malformedFriendHeaders, "header counters partition recognized friend messages");
+        eq(result.supportedFriendResponses, result.validFriendResponses + result.malformedFriendResponses,
+                "body counters partition supported responses");
+        eq(result.candidateFriendRecords, result.friends.size() + result.malformedFriendRecords,
+                "candidate counters partition accepted and rejected friend records");
+        check(result.friendServiceMessages <= result.protobufMessages, "friend-service messages require valid outer Protobuf");
+    }
+
+    private static void testDiagnosticAggregation() throws Exception {
+        byte[] good = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE,
+                b(1, record(12013, "Synthetic", BigInteger.ONE)), false);
+        byte[] badBody = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE, new byte[] {10, 50}, false);
+        byte[] rejected = envelope(SERVICE, "SyncAll", 2, BigInteger.ONE, b(1, new byte[] {8}), false);
+        byte[] badHeader = cat(b(1, cat(s(1, SERVICE), s(2, "SyncAll"), v(3, BigInteger.ONE),
+                v(3, BigInteger.valueOf(2)))), b(2, new byte[0]));
+        byte[] unsupported = envelope(SERVICE, "Other", 2, BigInteger.ONE, new byte[0], false);
+        String frames = frame(good, 1, "1") + "," + frame(badBody, 1, "2") + "," + frame(rejected, 1, "3")
+                + "," + frame(badHeader, 1, "4") + "," + frame(unsupported, 1, "5") + ","
+                + frame(new byte[] {8}, 1, "6") + ",{\"payload\":{\"type\":3,\"buffer\":\"!\"}}";
+        Core.Result reference = Core.readHar(new StringReader(har(entry(frames, false))));
+        eq(7, reference.scanned, "mixed WSS frames scanned");
+        eq(6, reference.decoded, "mixed WSS binary payloads decoded");
+        eq(5, reference.protobufMessages, "mixed WSS valid outer Protobuf counted");
+        eq(5, reference.friendServiceMessages, "mixed WSS friend envelopes counted");
+        eq(3, reference.supportedFriendResponses, "mixed WSS supported response headers counted");
+        eq(2, reference.validFriendResponses, "mixed WSS parseable friend bodies counted");
+        eq(1, reference.malformedFriendHeaders, "mixed WSS invalid headers counted");
+        eq(1, reference.malformedFriendResponses, "mixed WSS invalid bodies counted");
+        eq(1, reference.malformedFriendRecords, "mixed WSS rejected records counted");
+        eq(1, reference.invalidProtobufFrames, "mixed WSS invalid Protobuf counted");
+        eq(1, reference.invalidBinaryFrames, "mixed WSS invalid binary counted");
+        checkDiagnosticInvariants(reference);
+        for (boolean messagesFirst : new boolean[] {false, true}) {
+            Core.Result reordered = Core.readHar(new StringReader(har(entry(frames, messagesFirst))));
+            sameDiagnosticCounters(reference, reordered);
+            for (String scheme : new String[] {"https", "http", "ws"}) {
+                String ignored = entry(frames, messagesFirst).replace("wss://synthetic.invalid/", scheme + "://synthetic.invalid/");
+                Core.Result ignoredOnly = Core.readHar(new StringReader(har(ignored)));
+                eq(0, ignoredOnly.scanned, "non-WSS frame-shaped values never enter counters");
+                eq(0, ignoredOnly.friendServiceMessages, "non-WSS temporary friend counters discarded");
+                eq(0, ignoredOnly.malformedFriendRecords, "non-WSS temporary rejected-record counters discarded");
+                eq(0, ignoredOnly.warnings.size() - 1, "non-WSS warnings discarded except no-WSS notice");
+                Core.Result mixed = Core.readHar(new StringReader(har(ignored + "," + entry(frames, !messagesFirst))));
+                sameDiagnosticCounters(reference, mixed);
+                checkDiagnosticInvariants(mixed);
+            }
+        }
+        Core.Result missingRequest = Core.readHar(new StringReader(har("{\"_webSocketMessages\":[" + frames + "]},"
+                + entry(frames, true))));
+        sameDiagnosticCounters(reference, missingRequest);
+        checkDiagnosticInvariants(missingRequest);
+    }
+
+    private static void sameDiagnosticCounters(Core.Result expected, Core.Result actual) {
+        eq(expected.connections, actual.connections, "connection count independent of irrelevant entries or field order");
+        eq(expected.scanned, actual.scanned, "scanned counter only includes WSS");
+        eq(expected.decoded, actual.decoded, "decoded counter only includes WSS");
+        eq(expected.malformed, actual.malformed, "legacy malformed counter only includes WSS");
+        eq(expected.invalidBinaryFrames, actual.invalidBinaryFrames, "binary error counter only includes WSS");
+        eq(expected.protobufMessages, actual.protobufMessages, "Protobuf message counter only includes WSS");
+        eq(expected.invalidProtobufFrames, actual.invalidProtobufFrames, "Protobuf error counter only includes WSS");
+        eq(expected.friendServiceMessages, actual.friendServiceMessages, "friend service counter only includes WSS");
+        eq(expected.supportedFriendResponses, actual.supportedFriendResponses, "supported response counter only includes WSS");
+        eq(expected.unsupportedFriendMessages, actual.unsupportedFriendMessages, "unsupported envelope counter only includes WSS");
+        eq(expected.validFriendResponses, actual.validFriendResponses, "parsed response counter only includes WSS");
+        eq(expected.candidateFriendRecords, actual.candidateFriendRecords, "candidate counter only includes WSS");
+        eq(expected.malformedFriendHeaders, actual.malformedFriendHeaders, "header error counter only includes WSS");
+        eq(expected.malformedFriendResponses, actual.malformedFriendResponses, "body error counter only includes WSS");
+        eq(expected.malformedFriendRecords, actual.malformedFriendRecords, "record error counter only includes WSS");
+        eq(expected.friends.size(), actual.friends.size(), "friend result independent of irrelevant entries or field order");
+        eq(expected.warnings.size(), actual.warnings.size(), "warnings only include WSS");
+        equal(expected.diagnosis(), actual.diagnosis(), "diagnosis independent of irrelevant entries or field order");
+    }
+
+    private static void testHarFormatErrors() throws Exception {
+        for (String input : new String[] {"{}", "{\"note\":\"synthetic-secret\"}", "{\"entries\":[]}",
+                "{\"outer\":{\"log\":{\"entries\":[]}}}"})
+            harFormat(input, Core.HarFormatReason.MISSING_LOG, "missing top-level log diagnosed");
+        for (String input : new String[] {"{\"log\":{}}", "{\"log\":{\"note\":\"synthetic-secret\"}}",
+                "{\"log\":{\"nested\":{\"entries\":[]}}}"})
+            harFormat(input, Core.HarFormatReason.MISSING_ENTRIES, "missing direct entries diagnosed");
+        for (String input : new String[] {"[]", "null", "0", "\"synthetic-secret\"", "{\"log\":null}",
+                "{\"log\":[]}", "{\"log\":{\"entries\":null}}", "{\"log\":{\"entries\":{}}}",
+                "{\"log\":{\"entries\":[]},\"log\":{\"entries\":[]}}", "{\"log\":{\"entries\":[],\"entries\":[]}}"})
+            harFormat(input, Core.HarFormatReason.INVALID_STRUCTURE, "valid JSON with invalid HAR structure distinguished");
+        for (String input : new String[] {"", "{", "{} trailing", "{\"log\":{}} trailing",
+                "{\"note\":\"synthetic-secret", "{\"log\":{\"entries\":[]}", "{\"log\":nxx}",
+                "{\"log\":{\"entries\":[],}}"})
+            harFormat(input, Core.HarFormatReason.JSON_SYNTAX, "JSON syntax validated before missing-field classification");
+        Reader failing = new Reader() {
+            @Override public int read(char[] out, int offset, int length) throws IOException { throw new IOException("synthetic provider unavailable"); }
+            @Override public void close() { }
+        };
+        boolean ioPreserved = false;
+        try { Core.readHar(failing); }
+        catch (IOException expected) { ioPreserved = !(expected instanceof Core.HarFormatException); }
+        check(ioPreserved, "provider I/O is not mislabeled as malformed HAR");
+    }
+
+    private static void harFormat(String input, Core.HarFormatReason reason, String label) throws Exception {
+        try { Core.readHar(new StringReader(input)); }
+        catch (Core.HarFormatException expected) {
+            equal(reason, expected.reason, label);
+            check(!expected.getMessage().contains("synthetic-secret") && !expected.toString().contains("synthetic-secret"),
+                    "typed HAR errors never include input text");
+            check(expected.getCause() == null, "typed HAR errors do not retain input in cause");
+            return;
+        }
+        throw new AssertionError("Expected typed HAR format error: " + label);
+    }
+
+    private static void testBomBoundaries() throws Exception {
+        String source = har(codeEntry("wss://synthetic.invalid/?code=a+b%2Bc", "2026-01-01T00:00:00Z", true, false));
+        Core.Result plain = Core.readHar(new StringReader(source));
+        for (String prefix : new String[] {"", " \t\r\n", "\ufeff", "\ufeff \t\r\n"}) {
+            Core.Result result = Core.readHar(new StringReader(prefix + source));
+            equal(plain.latestWssCode, result.latestWssCode, "leading BOM and legal whitespace preserve credential decoding");
+            equal(plain.diagnosis(), result.diagnosis(), "leading BOM and legal whitespace preserve diagnosis");
+            equal(plain.latestWssTimestamp, result.latestWssTimestamp, "leading BOM preserves time selection");
+            checkDiagnosticInvariants(result);
+        }
+        for (String input : new String[] {"\ufeff\ufeff" + source, " \ufeff" + source,
+                "\n\ufeff" + source, source + "\ufeff", "\ufeff"})
+            harFormat(input, Core.HarFormatReason.JSON_SYNTAX, "only one BOM at stream start is accepted");
+        Core.Result embedded = Core.readHar(new StringReader("{\"note\":\"\ufeff\",\"log\":{\"entries\":[]}}"));
+        equal(Core.Result.Diagnosis.NO_WSS_CONNECTION, embedded.diagnosis(), "BOM character inside JSON string is ordinary data");
+        final StringReader input = new StringReader("\ufeff" + source);
+        Reader chunked = new Reader() {
+            @Override public int read(char[] out, int offset, int length) throws IOException { return input.read(out, offset, Math.min(1, length)); }
+            @Override public void close() { input.close(); }
+        };
+        Core.Result chunkedResult = Core.readHar(chunked);
+        equal("a+b+c", chunkedResult.latestWssCode, "BOM handling works across single-character read boundaries");
+        checkDiagnosticInvariants(chunkedResult);
     }
 
     private static void testJsonFailures() throws Exception {

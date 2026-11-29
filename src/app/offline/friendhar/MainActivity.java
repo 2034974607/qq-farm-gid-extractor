@@ -23,6 +23,7 @@ import com.google.android.material.textfield.TextInputEditText;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.Editable;
@@ -40,6 +41,8 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -74,6 +77,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
@@ -89,6 +95,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.UUID;
+import android.os.Parcelable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -148,8 +156,20 @@ public final class MainActivity extends AppCompatActivity {
     private LinearLayout loginCodeDetails;
     private MaterialButton copyLoginCodeButton;
     private AlertDialog loginCodeDialog;
+    private AlertDialog loginCodeConfirmDialog;
+    private AlertDialog shareDialog;
+    private AlertDialog sourceCleanupDialog;
+    private AlertDialog duplicateImportDialog;
+    private View sourceCard;
+    private TextView sourceName;
+    private TextView importRetention;
+    private TextView cleanupHint;
+    private MaterialButton deleteSourceButton;
+    private final List<java.lang.ref.WeakReference<Dialog>> appDialogs = new ArrayList<>();
     private TextView messageCount;
     private TextView friendCount;
+    private TextView friendEmptyTitle;
+    private TextView friendEmptyDescription;
     private ProgressBar progress;
     private Button importButton;
     private Button hexButton;
@@ -192,6 +212,7 @@ public final class MainActivity extends AppCompatActivity {
         getDelegate().setLocalNightMode(mode == 1 ? AppCompatDelegate.MODE_NIGHT_NO
                 : mode == 2 ? AppCompatDelegate.MODE_NIGHT_YES : AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM);
         super.onCreate(state);
+        setScreenshotProtection(preferences.getBoolean("secure_screen", false));
         if (preferences.getBoolean("dynamic", true) && DynamicColors.isDynamicColorAvailable())
             DynamicColors.applyToActivityIfAvailable(this);
         resolvePalette();
@@ -205,7 +226,9 @@ public final class MainActivity extends AppCompatActivity {
             store.draft = state.getString("draft", "");
             store.inputExpanded = state.getBoolean("inputExpanded", true);
             store.pickerOpen = state.getBoolean("pickerOpen", false);
-            store.feedback = state.getBoolean("sensitiveDraftOmitted", false)
+            store.feedback = state.getBoolean("shareOmitted", false)
+                    ? "分享内容未写入系统恢复状态，请重新分享并确认导入。"
+                    : state.getBoolean("sensitiveDraftOmitted", false)
                     ? "界面已恢复。非 HEX 草稿可能含登录凭证，未写入恢复状态，请重新导入或粘贴。"
                     : state.getBoolean("draftTooLarge", false)
                     ? "界面已恢复。大段输入和解析数据已被系统回收，请重新粘贴或导入。"
@@ -225,6 +248,8 @@ public final class MainActivity extends AppCompatActivity {
         store.attach(this);
         render();
         if (store.detailMessage != null) openDetailDialog();
+        if (state == null) consumeShareIntent(getIntent());
+        else setIntent(new Intent());
     }
 
     @Override public Object onRetainCustomNonConfigurationInstance() {
@@ -240,6 +265,7 @@ public final class MainActivity extends AppCompatActivity {
         out.putBoolean("newline", store.newline);
         out.putBoolean("inputExpanded", store.inputExpanded);
         out.putBoolean("pickerOpen", store.pickerOpen);
+        out.putBoolean("shareOmitted", store.pendingShare != null);
         // HAR drafts may contain login credentials: keep them only in the retained Store.
         boolean draftTooLarge = store.draft.length() > MAX_STATE_DRAFT_CHARS;
         boolean sensitiveDraft = !draftTooLarge && !isRestorableHexDraft(store.draft);
@@ -263,17 +289,162 @@ public final class MainActivity extends AppCompatActivity {
         super.onResume();
         resumed = true;
         render();
+        showSharePreview();
     }
 
     @Override protected void onPause() {
         resumed = false;
+        closeLoginCode();
+        closeShareDialog(false);
+        closeImportDialogs();
         super.onPause();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        consumeShareIntent(intent);
+    }
+
+    private void consumeShareIntent(Intent intent) {
+        if (intent == null || !(Intent.ACTION_SEND.equals(intent.getAction())
+                || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()))) return;
+        // Payload is kept only in the retained Store, never in saved-instance state.
+        setIntent(new Intent());
+        closeLoginCode();
+        closeShareDialog(true);
+        closeImportDialogs();
+        store.pendingDuplicate = null;
+        for (java.lang.ref.WeakReference<Dialog> reference : appDialogs) {
+            Dialog dialog = reference.get();
+            if (dialog != null && dialog.isShowing()) dialog.dismiss();
+        }
+        store.closeDetail();
+        if (store.active != null || store.pickerOpen) {
+            store.report("当前有任务或文件选择操作；分享内容未导入，请稍后重新分享。", true);
+            return;
+        }
+        try {
+            ArrayList<Uri> uris = new ArrayList<>();
+            boolean streamSupplied = intent.hasExtra(Intent.EXTRA_STREAM);
+            if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+                ArrayList<Parcelable> values = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (values != null) {
+                    if (values.size() > ShareRequest.MAX_FILES) throw new IllegalArgumentException();
+                    for (Parcelable value : values) addSharedUri(uris, value);
+                }
+            } else {
+                Parcelable value = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (value != null) addSharedUri(uris, value);
+            }
+            if (uris.isEmpty() && !streamSupplied && intent.getClipData() != null) {
+                ClipData clip = intent.getClipData();
+                if (clip.getItemCount() > ShareRequest.MAX_FILES) throw new IllegalArgumentException();
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri != null) addSharedUri(uris, uri);
+                }
+            }
+            if (!uris.isEmpty()) {
+                store.pendingShare = new ShareRequest(uris);
+            } else if (streamSupplied) {
+                store.report("分享附件无法读取。请通过系统文件选择器重新选择 HAR。", true);
+                return;
+            } else {
+                CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (shared == null && intent.getClipData() != null && intent.getClipData().getItemCount() == 1)
+                    shared = intent.getClipData().getItemAt(0).getText();
+                if (shared == null || shared.length() == 0) {
+                    store.report("没有可导入的 HAR 文件或文本。", true); return;
+                }
+                if (shared.length() > ImportText.MAX_SHARED_TEXT_CHARS) {
+                    store.report("分享文本超过 2097152 字符上限；请分享 HAR 文件或拆分 HEX。", true); return;
+                }
+                String normalized = ImportText.normalize(shared.toString());
+                ImportText.Kind kind = ImportText.classify(normalized);
+                if (kind == ImportText.Kind.EMPTY) { store.report("分享文本为空。", true); return; }
+                if (kind == ImportText.Kind.URL) {
+                    store.report("分享的是链接；请改为分享 HAR 文件或完整 HEX。", true); return;
+                }
+                store.pendingShare = new ShareRequest(normalized, kind);
+            }
+            showSharePreview();
+        } catch (RuntimeException malformed) {
+            store.report("分享内容无法读取。最多接收 16 个系统授权的 content 文件，请重新分享或选择 HAR。", true);
+        }
+    }
+
+    private static void addSharedUri(List<Uri> uris, Parcelable value) {
+        if (!(value instanceof Uri)) throw new IllegalArgumentException();
+        Uri uri = ((Uri) value).normalizeScheme();
+        if (!"content".equals(uri.getScheme()) || uri.getAuthority() == null || uri.getAuthority().isEmpty())
+            throw new IllegalArgumentException();
+        if (!uris.contains(uri)) uris.add(uri);
+    }
+
+    private void showSharePreview() {
+        final ShareRequest request = store.pendingShare;
+        if (!resumed || destroyed || request == null || shareDialog != null
+                || store.active != null || store.pickerOpen) return;
+        closeLoginCode();
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = column();
+        content.setPadding(dp(24), dp(8), dp(24), dp(8));
+        String description = request.uris.isEmpty()
+                ? "收到 " + (request.kind == ImportText.Kind.HAR_JSON ? "HAR JSON" : "待校验 HEX")
+                    + " 文本，共 " + request.text.length() + " 字符。"
+                : "收到 " + request.uris.size() + " 个附件，将在本机识别 HAR JSON 或 HEX 文本。";
+        content.addView(text(description + "\n\n确认后开始提取，并替换当前解析结果。原有历史记录会保留。", 14, TEXT));
+        if (request.uris.size() > 1) {
+            content.addView(text("按分享顺序选择本次要导入的一个文件：", 13, MUTED));
+            android.widget.RadioGroup choices = new android.widget.RadioGroup(this);
+            for (int i = 0; i < request.uris.size(); i++) {
+                android.widget.RadioButton option = new android.widget.RadioButton(this);
+                option.setId(i + 1);
+                option.setText("文件 " + (i + 1));
+                option.setTextColor(TEXT);
+                option.setMinHeight(dp(48));
+                choices.addView(option, new LinearLayout.LayoutParams(-1, -2));
+            }
+            choices.check(request.selected + 1);
+            choices.setOnCheckedChangeListener((group, id) -> request.selected = id - 1);
+            content.addView(choices);
+        }
+        content.addView(text("内容可能含登录凭证，确认页仅显示类型和数量。共享 HEX 文件最多 2097152 字符，HAR 文件采用流式读取。", 12, MUTED));
+        scroll.setSaveEnabled(false);
+        scroll.addView(content);
+        AlertDialog dialog = dialogBuilder().setTitle("确认导入分享内容")
+                .setView(scroll).setNegativeButton("取消", null).setPositiveButton("开始提取", null).create();
+        shareDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (shareDialog == dialog) { shareDialog = null; if (store.pendingShare == request) store.pendingShare = null; }
+        });
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (!resumed || store.pendingShare != request || store.active != null || store.pickerOpen) return;
+            closeShareDialog(true);
+            navigate(NAV_HOME);
+            if (!request.uris.isEmpty()) store.importSharedFile(request.uris.get(request.selected));
+            else if (request.kind == ImportText.Kind.HAR_JSON) store.importHarText(request.text);
+            else store.importHex(request.text);
+        }));
+        dialog.show();
+    }
+
+    private void closeShareDialog(boolean discard) {
+        if (shareDialog != null) {
+            shareDialog.setOnDismissListener(null);
+            shareDialog.dismiss();
+            shareDialog = null;
+        }
+        if (discard && store != null) store.pendingShare = null;
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
         if (snackbar != null) snackbar.dismiss();
         closeLoginCode();
+        closeShareDialog(false);
+        closeImportDialogs();
         if (historyDialog != null) {
             historyDialog.setOnDismissListener(null);
             historyDialog.dismiss();
@@ -318,8 +489,11 @@ public final class MainActivity extends AppCompatActivity {
         homePage = column();
         homePage.setPadding(dp(16), 0, dp(16), 0);
         homePage.setId(View.generateViewId());
-        homePage.addView(buildInputArea(), new LinearLayout.LayoutParams(-1, -2));
-        homePage.addView(buildLoginCodeCard(), new LinearLayout.LayoutParams(-1, -2));
+        HeaderScrollView homeHeaderScroll = new HeaderScrollView(this, 55, 320);
+        LinearLayout homeHeader = column();
+        homeHeader.addView(buildInputArea(), new LinearLayout.LayoutParams(-1, -2));
+        homeHeader.addView(buildLoginCodeCard(), new LinearLayout.LayoutParams(-1, -2));
+        homeHeader.addView(buildSourceCard(), new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout resultHeading = row();
         summary = text("准备开始", 18, TEXT);
@@ -330,7 +504,9 @@ public final class MainActivity extends AppCompatActivity {
         warningsButton = button("提示", v -> showWarnings());
         resultHeading.addView(warningsButton);
         resultHeading.addView(iconButton(R.drawable.ic_more_horiz, "解析统计与清空结果", v -> showResultMenu()));
-        homePage.addView(resultHeading);
+        homeHeader.addView(resultHeading);
+        homeHeaderScroll.addView(homeHeader, new ScrollView.LayoutParams(-1, -2));
+        homePage.addView(homeHeaderScroll, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout tabs = row();
         tabs.setPadding(0, 0, 0, dp(4));
@@ -376,7 +552,6 @@ public final class MainActivity extends AppCompatActivity {
         inputToggle.setVisibility(store.model == null ? View.GONE : View.VISIBLE);
         area.addView(inputToggle, new LinearLayout.LayoutParams(-1, -2));
         inputContent = column();
-        HeaderScrollView inputScroll = new HeaderScrollView(this);
         LinearLayout composer = column();
         composer.setPadding(dp(12), dp(8), dp(12), dp(8));
         inputLayout = new TextInputLayout(this);
@@ -410,8 +585,7 @@ public final class MainActivity extends AppCompatActivity {
         // Existing manual HEX entry remains available through the shared input area.
         hexButton = extractButton;
         MaterialCardView card = card(composer);
-        inputScroll.addView(card, new ScrollView.LayoutParams(-1, -2));
-        inputContent.addView(inputScroll, new LinearLayout.LayoutParams(-1, -2));
+        inputContent.addView(card, new LinearLayout.LayoutParams(-1, -2));
         area.addView(inputContent);
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
@@ -461,7 +635,7 @@ public final class MainActivity extends AppCompatActivity {
         getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
         loginCodeDetails.setBackgroundResource(ripple.resourceId);
         line.addView(loginCodeDetails, new LinearLayout.LayoutParams(0, -2, 1));
-        copyLoginCodeButton = iconButton(R.drawable.ic_content_copy, "复制完整登录 code", v -> copyLoginCode());
+        copyLoginCodeButton = iconButton(R.drawable.ic_content_copy, "确认后复制完整登录 code", v -> requestCopyLoginCode(store.model));
         line.addView(copyLoginCodeButton);
         content.addView(line);
         loginCodeHint = text("", 12, MUTED);
@@ -470,69 +644,302 @@ public final class MainActivity extends AppCompatActivity {
         return card(content);
     }
 
+    private View buildSourceCard() {
+        LinearLayout content = column();
+        content.setPadding(dp(12), dp(8), dp(12), dp(8));
+        sourceName = text("", 13, TEXT);
+        sourceName.setSaveEnabled(false);
+        content.addView(sourceName);
+        importRetention = text("", 12, MUTED);
+        importRetention.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content.addView(importRetention);
+        cleanupHint = text("", 12, MUTED);
+        content.addView(cleanupHint);
+        deleteSourceButton = button("删除本次源文件…", v -> confirmSourceCleanup(store.model));
+        deleteSourceButton.setIconResource(R.drawable.ic_delete);
+        content.addView(deleteSourceButton, new LinearLayout.LayoutParams(-1, -2));
+        sourceCard = card(content);
+        return sourceCard;
+    }
+
+    private void renderSourceCard() {
+        Model model = store.model;
+        sourceCard.setVisibility(model == null ? View.GONE : View.VISIBLE);
+        if (model == null) return;
+        ImportStatus state = model.importStatus;
+        SourceFile file = model.sourceFile;
+        sourceName.setText(file == null ? "本次结果 · " + (model.harSource ? "HAR 文本" : "HEX 文本") : "源文件：" + file.name);
+        importRetention.setText(store.historyMutations > 0 ? "正在更新历史记录，完成后再确认源文件清理。" : state.historySummary());
+        importRetention.setTextColor(state.history == ImportStatus.History.FAILED
+                || state.history == ImportStatus.History.REMOVED || state.history == ImportStatus.History.UNVERIFIED ? ERROR : MUTED);
+        String hint = file == null ? "历史只保存 GID；code 和原始报文仅留在当前结果中。" : file.cleanupMessage;
+        if (file != null && hint.isEmpty()) {
+            if (!state.useful()) hint = "未提取到 GID 或可用 code，保留源文件以便检查。";
+            else if (state.cleanup == ImportStatus.Cleanup.UNSUPPORTED) hint = "文件来源未提供删除支持或写入授权，请到文件管理器清理。";
+            else hint = "可先复制或导出，再确认删除；code 和原始报文不会写入历史。";
+        }
+        cleanupHint.setText(hint);
+        deleteSourceButton.setVisibility(file != null && state.useful() ? View.VISIBLE : View.GONE);
+        deleteSourceButton.setText(state.cleanup == ImportStatus.Cleanup.DELETED ? "源文件已删除"
+                : state.cleanup == ImportStatus.Cleanup.DELETING ? "正在核对并删除源文件…"
+                : state.cleanup == ImportStatus.Cleanup.UNCONFIRMED ? "请到文件管理器核对删除结果"
+                : state.cleanup == ImportStatus.Cleanup.CHANGED ? "源文件已变化，请重新导入"
+                : state.cleanup == ImportStatus.Cleanup.UNSUPPORTED ? "此来源不允许应用删除" : "删除本次源文件…");
+        deleteSourceButton.setEnabled(state.canDelete() && store.active == null && !store.pickerOpen
+                && store.pendingDuplicate == null && store.pendingShare == null && store.historyMutations == 0);
+    }
+
+    private void confirmSourceCleanup(final Model expected) {
+        if (!resumed || destroyed || expected == null || store.model != expected || expected.sourceFile == null
+                || !expected.importStatus.useful() || expected.importStatus.history == ImportStatus.History.PENDING
+                || store.active != null || store.pickerOpen || store.pendingShare != null
+                || store.pendingDuplicate != null || store.historyMutations > 0 || sourceCleanupDialog != null) return;
+        final ImportStatus state = expected.importStatus;
+        final SourceFile expectedFile = expected.sourceFile;
+        final ImportStatus.History confirmedHistory = state.history;
+        final String confirmedRecord = state.historyId;
+        if (state.cleanup != ImportStatus.Cleanup.AVAILABLE && state.cleanup != ImportStatus.Cleanup.UNSUPPORTED) return;
+        closeLoginCode();
+        String message = "文件：" + expected.sourceFile.name + "\n\n" + state.resultSummary()
+                + "\n\n" + state.retentionWarning() + "\n\n"
+                + (state.canDelete() ? "只删除上面这一个源文件，操作无法撤销。"
+                : "该文件来源未提供删除支持或写入授权，本应用未执行删除，请到文件管理器清理。");
+        TextView explanation = text(message, 14, TEXT);
+        explanation.setPadding(dp(24), dp(8), dp(24), dp(8));
+        explanation.setSaveEnabled(false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setSaveEnabled(false);
+        scroll.addView(explanation, new ScrollView.LayoutParams(-1, -2));
+        MaterialAlertDialogBuilder builder = dialogBuilder().setTitle(state.canDelete() ? "删除本次源文件？" : "源文件已保留")
+                .setView(scroll).setNegativeButton("保留", null);
+        if (state.canDelete()) builder.setPositiveButton("删除此文件", null);
+        final AlertDialog dialog = builder.create();
+        sourceCleanupDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (sourceCleanupDialog == dialog) { sourceCleanupDialog = null; state.promptPending = false; }
+        });
+        dialog.setOnShowListener(d -> {
+            if (dialog.getButton(AlertDialog.BUTTON_POSITIVE) == null) return;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                boolean valid = resumed && store.model == expected && expected.sourceFile == expectedFile
+                        && store.active == null && !store.pickerOpen && state.history == confirmedHistory
+                        && java.util.Objects.equals(state.historyId, confirmedRecord)
+                        && store.pendingShare == null && store.pendingDuplicate == null && store.historyMutations == 0 && state.canDelete();
+                dialog.dismiss();
+                if (valid) store.deleteSource(expected);
+                else notice("本次文件、历史保存状态或任务状态已变化，请重新确认");
+            });
+        });
+        dialog.show();
+    }
+
+    private void showPendingImportDialogs() {
+        if (!resumed || destroyed || store.active != null || store.pickerOpen || store.pendingShare != null
+                || store.historyMutations > 0 || shareDialog != null || sourceCleanupDialog != null || duplicateImportDialog != null) return;
+        if (store.pendingDuplicate != null) { showDuplicateImport(); return; }
+        Model model = store.model;
+        if (store.destination == NAV_HOME && model != null && model.importStatus.shouldPrompt()
+                && loginCodeDialog == null && loginCodeConfirmDialog == null && detailDialog == null && historyDialog == null)
+            confirmSourceCleanup(model);
+    }
+
+    private void showDuplicateImport() {
+        final DuplicateImport request = store.pendingDuplicate;
+        if (request == null) return;
+        final Model current = store.model;
+        final boolean sameCurrent = current != null && current.sourceFile != null
+                && ImportFingerprint.same(current.sourceFile.fingerprint, request.file.fingerprint);
+        final HistoryStore.Record previous = store.duplicateHistory(request.file);
+        String description = "文件：" + request.file.name + "\n\n这份内容在本次使用中已处理过。按完整文件内容识别，不按文件名判断。\n\n"
+                + (sameCurrent ? "当前显示的就是同一内容的结果，可直接查看。"
+                : previous != null ? "可以查看之前保存的 GID；原始报文和 code 需要重新导入。"
+                : "之前的完整结果已不在当前页面，需重新导入才能查看；未保存的 code 和报文不会恢复。");
+        MaterialAlertDialogBuilder builder = dialogBuilder().setTitle("这份文件刚处理过")
+                .setMessage(description).setNegativeButton("取消", null).setPositiveButton("仍然导入", null);
+        if (sameCurrent || previous != null) builder.setNeutralButton(sameCurrent ? "查看当前结果" : "查看历史 GID", null);
+        final AlertDialog dialog = builder.create();
+        duplicateImportDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (duplicateImportDialog == dialog) {
+                duplicateImportDialog = null;
+                if (store.pendingDuplicate == request) store.pendingDuplicate = null;
+                render();
+            }
+        });
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                boolean valid = resumed && store.pendingDuplicate == request && store.active == null && !store.pickerOpen;
+                // Clear this request before dismissing, so it cannot reappear during a render.
+                store.pendingDuplicate = null;
+                dialog.dismiss();
+                if (valid) store.importFile(request.file.uri, request.shared, request.file.fingerprint);
+            });
+            if (dialog.getButton(AlertDialog.BUTTON_NEUTRAL) != null)
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                    if (!resumed || store.pendingDuplicate != request || store.active != null || store.pickerOpen) return;
+                    store.pendingDuplicate = null;
+                    if (sameCurrent && store.model == current) {
+                        // Associate the just-selected copy with the identical current result.
+                        SourceFile prior = current.sourceFile;
+                        boolean unresolvedSameSource = prior.uri.equals(request.file.uri)
+                                && (current.importStatus.cleanup == ImportStatus.Cleanup.UNCONFIRMED
+                                    || current.importStatus.cleanup == ImportStatus.Cleanup.DELETED);
+                        if (!unresolvedSameSource) {
+                            current.sourceFile = request.file;
+                            current.importStatus.cleanup = request.file.deleteSupported
+                                    ? ImportStatus.Cleanup.AVAILABLE : ImportStatus.Cleanup.UNSUPPORTED;
+                        }
+                        current.importStatus.promptPending = false;
+                        navigate(NAV_HOME);
+                    }
+                    dialog.dismiss();
+                    if (!sameCurrent && previous != null) { navigate(NAV_HISTORY); showHistory(previous); }
+                });
+        });
+        dialog.show();
+    }
+
+    private void closeImportDialogs() {
+        if (sourceCleanupDialog != null) {
+            sourceCleanupDialog.setOnDismissListener(null);
+            sourceCleanupDialog.dismiss();
+            sourceCleanupDialog = null;
+        }
+        if (duplicateImportDialog != null) {
+            duplicateImportDialog.setOnDismissListener(null);
+            duplicateImportDialog.dismiss();
+            duplicateImportDialog = null;
+        }
+    }
+
     private void renderLoginCode() {
         Model model = store.model;
         Core.Result result = model == null ? null : model.result;
         boolean available = result != null && !result.latestWssCode.isEmpty();
         boolean busy = store.active != null || store.pickerOpen;
-        loginCodeValue.setText(available ? result.latestWssCode : model == null ? "导入 HAR 后显示"
+        String value = available ? SecurityDisplay.maskedCode(result.latestWssCode) : model == null ? "导入 HAR 后显示"
                 : !model.harSource ? "HEX 不含 WSS 请求地址" : result.latestWssEntryIndex < 0
-                ? "未找到 WSS 连接" : "最新连接未含可用 code");
+                ? "未找到 WSS 连接" : "最新连接未含可用 code";
+        loginCodeValue.setText(value);
         loginCodeValue.setTextColor(available ? TEXT : MUTED);
         loginCodeDetails.setEnabled(available && !busy);
-        loginCodeDetails.setContentDescription(available ? "最新 WSS 登录 code，点按查看完整内容"
+        loginCodeDetails.setContentDescription(available ? "最新 WSS 登录 code 已隐藏，点按查看保护选项"
                 : "最新 WSS 登录 code，" + loginCodeValue.getText());
         copyLoginCodeButton.setEnabled(available && !busy);
         loginCodeHint.setVisibility(result != null && result.latestWssEntryIndex >= 0 ? View.VISIBLE : View.GONE);
         if (result != null && result.latestWssEntryIndex >= 0) {
             loginCodeHint.setText("连接 " + result.latestWssConnection
                     + (result.latestWssTimeOrdered ? " · 按连接时间" : " · 时间不全，按文件顺序")
-                    + (available ? " · 点按查看\n登录凭证仅本次保留，请勿分享" : "\n不使用较早连接的旧凭证"));
+                    + (available ? " · 默认隐藏，点按查看\n登录凭证请勿分享" : "\n不使用较早连接的旧凭证"));
         }
     }
 
     private void showLoginCode() {
-        Model model = store.model;
-        if (store.active != null || store.pickerOpen || model == null || model.result.latestWssCode.isEmpty()) return;
+        final Model expectedModel = store.model;
+        if (!resumed || store.active != null || store.pickerOpen || expectedModel == null
+                || expectedModel.result.latestWssCode.isEmpty()) return;
         closeLoginCode();
         ScrollView scroll = new ScrollView(this);
-        TextView value = text(model.result.latestWssCode, 16, TEXT);
+        final TextView value = text(SecurityDisplay.maskedCode(expectedModel.result.latestWssCode), 16, TEXT);
         value.setTypeface(Typeface.MONOSPACE);
         value.setPadding(dp(24), dp(12), dp(24), dp(16));
-        // Use the dedicated copy button so every copy carries the sensitive-content flag.
+        value.setContentDescription("登录 code 已隐藏");
         value.setSaveEnabled(false);
+        value.setTextIsSelectable(false);
         scroll.setSaveEnabled(false);
         scroll.addView(value, new ScrollView.LayoutParams(-1, -2));
-        AlertDialog dialog = new MaterialAlertDialogBuilder(this).setTitle("完整 WSS 登录 code")
+        AlertDialog dialog = dialogBuilder().setTitle("WSS 登录 code（敏感凭证）")
                 .setView(scroll).setNegativeButton("关闭", null)
-                .setPositiveButton("复制 code", (d, which) -> copyLoginCode()).create();
+                .setNeutralButton("显示完整", null).setPositiveButton("复制…", null).create();
         loginCodeDialog = dialog;
         dialog.setOnDismissListener(d -> { if (loginCodeDialog == dialog) loginCodeDialog = null; });
+        final boolean[] showing = {false};
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                if (!resumed || store.model != expectedModel || store.active != null || store.pickerOpen) {
+                    closeLoginCode(); return;
+                }
+                showing[0] = !showing[0];
+                value.setText(showing[0] ? expectedModel.result.latestWssCode
+                        : SecurityDisplay.maskedCode(expectedModel.result.latestWssCode));
+                value.setContentDescription(showing[0] ? null : "登录 code 已隐藏");
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(showing[0] ? "重新隐藏" : "显示完整");
+            });
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> requestCopyLoginCode(expectedModel));
+        });
         dialog.show();
     }
 
-    private void closeLoginCode() {
-        if (loginCodeDialog == null) return;
-        loginCodeDialog.setOnDismissListener(null);
-        loginCodeDialog.dismiss();
-        loginCodeDialog = null;
+    private void requestCopyLoginCode(final Model expectedModel) {
+        if (!resumed || expectedModel == null || store.model != expectedModel || store.active != null || store.pickerOpen
+                || expectedModel.result.latestWssCode.isEmpty()) {
+            closeLoginCode();
+            return;
+        }
+        if (loginCodeConfirmDialog != null) return;
+        final AlertDialog confirm = dialogBuilder()
+                .setTitle("确认复制登录凭证？")
+                .setMessage("完整 WSS code 将放入系统剪贴板。请勿粘贴到他人可见的位置。")
+                .setNegativeButton("取消", null).setPositiveButton("复制完整 code", null).create();
+        loginCodeConfirmDialog = confirm;
+        confirm.setOnDismissListener(d -> { if (loginCodeConfirmDialog == confirm) loginCodeConfirmDialog = null; });
+        confirm.setOnShowListener(d -> confirm.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            boolean valid = resumed && store.model == expectedModel && store.active == null && !store.pickerOpen
+                    && !expectedModel.result.latestWssCode.isEmpty();
+            confirm.dismiss();
+            closeLoginCode();
+            if (!valid) { notice("解析内容已变化，请重新选择要复制的登录凭证"); return; }
+            boolean autoClear = preferences.getBoolean("clear_sensitive_clipboard", false);
+            if (store.copySensitiveCode(expectedModel.result.latestWssCode, autoClear))
+                notice(autoClear ? "登录 code 已复制；若剪贴板未被替换，将在 60 秒后尝试清除" : "登录 code 已完整复制");
+            else notice("复制未完成，请检查系统剪贴板后重试");
+        }));
+        confirm.show();
     }
 
-    private void copyLoginCode() {
-        Model model = store.model;
-        if (store.active != null || store.pickerOpen || model == null || model.result.latestWssCode.isEmpty()) return;
-        try {
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if (clipboard == null) { notice("系统剪贴板暂不可用"); return; }
-            ClipData clip = ClipData.newPlainText("WSS 登录 code", model.result.latestWssCode);
-            PersistableBundle extras = new PersistableBundle();
-            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-            clip.getDescription().setExtras(extras);
-            clipboard.setPrimaryClip(clip);
-            notice("登录 code 已完整复制");
-        } catch (RuntimeException failure) {
-            notice("复制未完成，请检查系统剪贴板后重试");
+    private void closeLoginCode() {
+        if (loginCodeConfirmDialog != null) {
+            loginCodeConfirmDialog.setOnDismissListener(null);
+            loginCodeConfirmDialog.dismiss();
+            loginCodeConfirmDialog = null;
         }
+        if (loginCodeDialog != null) {
+            loginCodeDialog.setOnDismissListener(null);
+            loginCodeDialog.dismiss();
+            loginCodeDialog = null;
+        }
+    }
+
+    private void setScreenshotProtection(boolean enabled) {
+        protectWindow(getWindow(), enabled);
+        for (int i = appDialogs.size() - 1; i >= 0; i--) {
+            Dialog dialog = appDialogs.get(i).get();
+            if (dialog == null) appDialogs.remove(i);
+            else protectWindow(dialog.getWindow(), enabled);
+        }
+    }
+
+    private void protectWindow(Window window, boolean enabled) {
+        if (window == null) return;
+        if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    private void protectDialog(Dialog dialog) {
+        protectWindow(dialog.getWindow(), preferences.getBoolean("secure_screen", false));
+        for (int i = appDialogs.size() - 1; i >= 0; i--)
+            if (appDialogs.get(i).get() == null) appDialogs.remove(i);
+        appDialogs.add(new java.lang.ref.WeakReference<>(dialog));
+    }
+
+    private MaterialAlertDialogBuilder dialogBuilder() {
+        return new MaterialAlertDialogBuilder(this) {
+            @Override public AlertDialog create() {
+                AlertDialog dialog = super.create();
+                protectDialog(dialog); // Set FLAG_SECURE before the first displayed frame.
+                return dialog;
+            }
+        };
     }
 
     private void renderInputExpansion() {
@@ -567,22 +974,24 @@ public final class MainActivity extends AppCompatActivity {
         extractButton.setEnabled(!busy && !store.draft.trim().isEmpty());
         input.setEnabled(!busy);
         inputLayout.setEnabled(!busy);
-        String value = store.draft.trim();
-        inputLayout.setHelperText(value.startsWith("{") ? "已识别为 HAR JSON，将在本机解析"
-                : value.isEmpty() ? "支持完整 HEX 或 HAR JSON；HAR 文件请直接导入"
-                : value.startsWith("http://") || value.startsWith("https://") ? "链接不会联网打开；请导入 HAR 或粘贴完整 HEX"
+        String value = ImportText.normalize(store.draft);
+        ImportText.Kind kind = ImportText.classify(value);
+        inputLayout.setHelperText(kind == ImportText.Kind.HAR_JSON ? "已识别为 HAR JSON，将在本机解析"
+                : kind == ImportText.Kind.EMPTY ? "支持完整 HEX 或 HAR JSON；HAR 文件请直接导入"
+                : kind == ImportText.Kind.URL ? "链接不会联网打开；请导入 HAR 或粘贴完整 HEX"
                 : "将按完整 HEX 解析；不把普通数字猜测为 GID");
     }
 
     private void extractInput() {
         if (store.active != null || store.pickerOpen) return;
-        String value = store.draft.trim();
-        if (value.isEmpty()) { inputLayout.setError("请先粘贴完整 HEX 或 HAR JSON"); return; }
-        if (value.startsWith("http://") || value.startsWith("https://")) {
+        String value = ImportText.normalize(store.draft);
+        ImportText.Kind kind = ImportText.classify(value);
+        if (kind == ImportText.Kind.EMPTY) { inputLayout.setError("请先粘贴完整 HEX 或 HAR JSON"); return; }
+        if (kind == ImportText.Kind.URL) {
             inputLayout.setError("当前工具不联网读取链接，请导入 HAR 文件或完整 HEX"); return;
         }
         hideKeyboard();
-        if (value.startsWith("{")) store.importHarText(value); else store.importHex(value);
+        if (kind == ImportText.Kind.HAR_JSON) store.importHarText(value); else store.importHex(value);
     }
 
     private LinearLayout buildHistoryPage() {
@@ -643,7 +1052,14 @@ public final class MainActivity extends AppCompatActivity {
         sectionLabel(content, "数据与隐私");
         LinearLayout data = column();
         data.addView(settingRow(R.drawable.ic_delete, "清理历史记录", "仅清理本机保存的 GID 历史", v -> confirmClearHistory()));
-        data.addView(settingRow(R.drawable.ic_shield, "离线与数据说明", "无网络权限，不上传抓包和提取结果", v -> showSelectable("离线与数据", "HAR、HEX 和 GID 提取均在设备本机完成。应用不声明网络或存储权限，不含广告、统计或云端接口。\n\n历史记录只保存提取时间、HAR / HEX 类型及去重 GID；不保存原始报文、请求地址、昵称和凭据。最多保存 20 次记录及 8 MiB，达到限额时移除最旧的完整记录。清理历史不影响当前解析结果或已导出的文件。\n\n首页显示最新 WSS 连接 URL 中的 code。连接时间完整时按时间选最新，否则按 HAR 文件顺序选最后一条；最新连接没有可用 code 时不使用旧凭证。code 仅保留于当前解析模型，不写入历史或恢复状态，HAR 输入草稿也不写入恢复状态。清空当前结果或进程结束后需重新导入。\n\n登录 code 是游戏登录凭证，请勿分享。点击复制时仅复制完整 code，并标记为敏感剪贴板内容；剪贴板由系统单独管理。主动导出的 TXT 也可能包含个人数据，请妥善保管。GID 不代表已经确认的 QQ 号。\n\n点击设置页的 GitHub 仓库入口或贡献人员条目时，将对应的固定 GitHub 地址交给外部浏览器或应用打开，不附带 HAR、HEX、GID 或历史记录。")));
+        data.addView(settingSwitch("阻止截屏", "尽力隐藏应用画面和登录 code 弹窗的截图及最近任务预览", "secure_screen", false,
+                (button, enabled) -> { preferences.edit().putBoolean("secure_screen", enabled).apply(); setScreenshotProtection(enabled); }));
+        data.addView(settingSwitch("自动清除敏感剪贴板", "复制登录 code 后 60 秒尝试清除；若剪贴板已被替换则不清除", "clear_sensitive_clipboard", false,
+                (button, enabled) -> {
+                    preferences.edit().putBoolean("clear_sensitive_clipboard", enabled).apply();
+                    if (!enabled) store.cancelSensitiveClipboardClear();
+                }));
+        data.addView(settingRow(R.drawable.ic_shield, "离线与数据说明", "无网络权限，不上传抓包和提取结果", v -> showSelectable("离线与数据", "HAR、HEX 和 GID 提取均在设备本机完成。应用不声明网络或存储权限，不含广告、统计或云端接口。\n\n历史记录只保存提取时间、HAR / HEX 类型及去重 GID；不保存原始报文、请求地址、昵称和凭据。最多保存 20 次记录及 8 MiB，达到限额时移除最旧的完整记录。清理历史不影响当前解析结果或已导出的文件。\n\n首页仅显示固定掩码；查看完整 WSS 登录 code 前须主动点按，复制前再次确认。code 仅保留于当前解析模型，不写入历史或恢复状态，HAR 输入草稿也不写入恢复状态。\n\n登录 code 是游戏登录凭证，请勿分享。复制时仅复制完整 code，并标记为敏感剪贴板内容；可选的自动清除仅在 60 秒后检查剪贴板标签和内容指纹仍匹配时尝试清除，应用关闭、系统限制及进程终止可能影响结果。阻止截屏设置尽力保护本应用窗口，不改变输入数据或清除内存。主动导出的 TXT 可能包含个人数据，请妥善保管。GID 不代表已经确认的 QQ 号。\n\n点击设置页的 GitHub 仓库入口或贡献人员条目时，将对应的固定 GitHub 地址交给外部浏览器或应用打开，不附带 HAR、HEX、GID 或历史记录。")));
         addCard(content, data);
         sectionLabel(content, "应用");
         LinearLayout about = column();
@@ -663,7 +1079,7 @@ public final class MainActivity extends AppCompatActivity {
     private void chooseTheme() {
         final String[] modes = {"跟随系统", "浅色", "深色"};
         int selected = Math.max(0, Math.min(2, preferences.getInt("theme", 0)));
-        new MaterialAlertDialogBuilder(this).setTitle("主题")
+        dialogBuilder().setTitle("主题")
                 .setSingleChoiceItems(modes, selected, (dialog, which) -> {
                     dialog.dismiss();
                     if (which == preferences.getInt("theme", 0)) return;
@@ -691,7 +1107,7 @@ public final class MainActivity extends AppCompatActivity {
         content.addView(hint);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        new MaterialAlertDialogBuilder(this).setTitle("贡献人员")
+        dialogBuilder().setTitle("贡献人员")
                 .setView(scroll).setPositiveButton("关闭", null).show();
     }
 
@@ -751,7 +1167,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void showAbout() {
-        new MaterialAlertDialogBuilder(this).setTitle("GID 提取 · " + appVersion())
+        dialogBuilder().setTitle("GID 提取 · " + appVersion())
                 .setMessage("从 Reqable HAR 或完整 HEX 提取已验证的好友 GID，查看原始报文。\n\n只支持现有已验证协议，不把任意数字猜测成 GID，也不会联网读取粘贴的链接。\n\n界面：Google Material Components / Material 3\n图标：Material Symbols Rounded；GitHub 标志来自 GitHub 官方资源\n贡献头像：对应 GitHub 账号的公开头像，随安装包离线提供\n\n原始报文与 WSS 登录 code 只保留在本次进程中；HAR 草稿不写入恢复状态，历史仅保存去重 GID。")
                 .setNeutralButton("开源许可", (dialog, which) -> showLicenses())
                 .setPositiveButton("知道了", null).show();
@@ -762,7 +1178,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void confirmClearHistory() {
-        new MaterialAlertDialogBuilder(this).setTitle("清理所有历史记录？")
+        dialogBuilder().setTitle("清理所有历史记录？")
                 .setMessage("将删除本机保存的提取历史。当前结果、系统剪贴板和已导出文件不受影响。此操作无法撤销。")
                 .setNegativeButton("取消", null).setPositiveButton("清理历史", (dialog, which) -> store.clearHistory()).show();
     }
@@ -795,16 +1211,16 @@ public final class MainActivity extends AppCompatActivity {
             }
         });
         content.addView(ids, new LinearLayout.LayoutParams(-1, Math.max(dp(120), Math.min(dp(340), getResources().getDisplayMetrics().heightPixels * 40 / 100))));
-        final AlertDialog dialog = new MaterialAlertDialogBuilder(this).setTitle("提取记录")
+        final AlertDialog dialog = dialogBuilder().setTitle("提取记录")
                 .setView(content).setNegativeButton("关闭", null)
                 .setNeutralButton("更多", null).setPositiveButton("复制全部", null).create();
         dialog.setOnShowListener(d -> {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> showHistoryCopyOptions(record));
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                new MaterialAlertDialogBuilder(this).setTitle("记录操作")
+                dialogBuilder().setTitle("记录操作")
                         .setItems(new String[]{"导出 GID TXT", "删除这条记录"}, (actions, which) -> {
                             if (which == 0) beginExport(ExportSpec.history(record.ids, store.newline ? "\n" : ","));
-                            else new MaterialAlertDialogBuilder(this).setTitle("删除这条记录？")
+                            else dialogBuilder().setTitle("删除这条记录？")
                                     .setMessage("将删除该次提取保存的 GID。此操作无法撤销。")
                                     .setNegativeButton("取消", null).setPositiveButton("删除", (confirm, index) -> { dialog.dismiss(); store.deleteHistory(record.id); }).show();
                         }).show();
@@ -816,7 +1232,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void showHistoryCopyOptions(HistoryStore.Record record) {
-        new MaterialAlertDialogBuilder(this).setTitle("复制全部 GID")
+        dialogBuilder().setTitle("复制全部 GID")
                 .setItems(new String[]{"英文逗号分隔 ,", "每行一个 GID"}, (dialog, which) -> store.copyIds(record.ids, which == 0 ? "," : "\n"))
                 .setNegativeButton("取消", null).show();
     }
@@ -860,11 +1276,11 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void showResultMenu() {
-        new MaterialAlertDialogBuilder(this).setTitle("解析操作")
+        dialogBuilder().setTitle("解析操作")
                 .setItems(new String[]{"查看完整解析统计", "手动输入完整 HEX", "清空当前解析结果"}, (dialog, which) -> {
                     if (which == 0) showStats();
                     else if (which == 1) showHexInput();
-                    else new MaterialAlertDialogBuilder(this).setTitle("清空当前结果？")
+                    else dialogBuilder().setTitle("清空当前结果？")
                             .setMessage("释放当前报文与 GID。历史和已导出的文件会保留。")
                             .setNegativeButton("取消", null).setPositiveButton("清空", (confirm, item) -> { closeDetails(); store.clear(); }).show();
                 }).show();
@@ -873,11 +1289,22 @@ public final class MainActivity extends AppCompatActivity {
     private void showStats() {
         Model model = store.model;
         if (model == null) { notice("尚无解析结果"); return; }
-        showSelectable("解析统计", "WSS 连接：" + model.result.connections + "\n扫描消息：" + model.result.scanned
-                + "\n已解码：" + model.result.decoded + "\n未接纳的帧：" + model.result.malformed
+        Core.Result result = model.result;
+        showSelectable("当前结果的解析统计", ResultText.title(result, model.unique.size())
+                + "\n" + ResultText.explanation(result, model.harSource)
+                + "\n\n" + ResultText.codeStatus(result, model.harSource)
+                + (model.harSource ? "\nWSS 连接：" + result.connections : "\n来源：完整 HEX")
+                + "\n扫描消息：" + result.scanned + "\n成功解码二进制负载：" + result.decoded
+                + "\n无效或不支持的二进制帧：" + result.invalidBinaryFrames
+                + "\n有效外层 Protobuf：" + result.protobufMessages + "\n外层 Protobuf 校验失败：" + result.invalidProtobufFrames
+                + "\nfriendpb 消息：" + result.friendServiceMessages + "\n已支持响应头：" + result.supportedFriendResponses
+                + "\n不支持的好友消息：" + result.unsupportedFriendMessages
+                + "\n好友消息头校验失败：" + result.malformedFriendHeaders
+                + "\n有效响应结构：" + result.validFriendResponses + "\n响应结构校验失败：" + result.malformedFriendResponses
+                + "\n候选好友记录：" + result.candidateFriendRecords + "\n未通过校验的记录：" + result.malformedFriendRecords
                 + "\n保留报文：" + model.messages.size() + "\n请求：" + model.requests + " / 响应：" + model.responses
                 + " / 推送：" + model.pushes + " / 未知：" + model.unknown + "\n好友出现次数：" + model.occurrences.size()
-                + "\n去重 GID：" + model.unique.size() + "\n原始负载：" + model.bytes + " 字节\n\n统计不包含请求地址。跳帧不一定代表超限；不支持的文本帧也会被跳过。");
+                + "\n去重 GID：" + model.unique.size() + "\n原始负载：" + model.bytes + " 字节\n\n统计属于当前显示的解析结果，不含请求地址。无效帧计数包含文本帧、缺失负载或 Base64 校验失败，不能据此推断具体原因。");
     }
 
     private LinearLayout buildMessagePage() {
@@ -1004,9 +1431,14 @@ public final class MainActivity extends AppCompatActivity {
         friendAdapter = new FriendAdapter();
         list.setAdapter(friendAdapter);
         LinearLayout empty = emptyState(R.drawable.ic_search, "等待提取 GID", "导入 HAR 或粘贴完整 HEX\n仅提取已验证的好友响应；其他数据可查看报文");
-        results.addView(empty, new FrameLayout.LayoutParams(-1, -1));
+        friendEmptyTitle = (TextView) empty.getChildAt(1);
+        friendEmptyDescription = (TextView) empty.getChildAt(2);
+        ScrollView emptyScroll = new ScrollView(this);
+        emptyScroll.setFillViewport(true);
+        emptyScroll.addView(empty, new ScrollView.LayoutParams(-1, -2));
+        results.addView(emptyScroll, new FrameLayout.LayoutParams(-1, -1));
         results.addView(list, new FrameLayout.LayoutParams(-1, -1));
-        list.setEmptyView(empty);
+        list.setEmptyView(emptyScroll);
         list.setOnItemClickListener((parent, view, position, id) -> showFriend(friendAdapter.items.get(position)));
         return page;
     }
@@ -1068,26 +1500,35 @@ public final class MainActivity extends AppCompatActivity {
         if (destroyed || isFinishing() || !ready) return;
         boolean busy = store.active != null;
         boolean picking = store.pickerOpen;
+        if ((busy || picking) && (loginCodeDialog != null || loginCodeConfirmDialog != null)) closeLoginCode();
+        if ((busy || picking || store.historyMutations > 0)
+                && (sourceCleanupDialog != null || duplicateImportDialog != null)) closeImportDialogs();
         if (boundModel != store.model || boundFilter == null) {
             closeLoginCode();
+            closeImportDialogs();
             boundModel = store.model;
+            renderNavigation();
             bindFilters();
             boundFriends = null;
         } else if (boundFilter != store.filter) {
             syncFilterSelections();
         }
-        status.setText(busy ? store.busyLabel + "，可随时取消…" : store.feedback + (store.filterRunning ? "\n正在筛选…" : ""));
+        status.setText(busy ? store.busyLabel + (store.active.cancellable ? "，可随时取消…" : "，请等待来源返回结果…")
+                : store.feedback + (store.filterRunning ? "\n正在筛选…" : ""));
         status.setTextColor(store.error && !busy ? ERROR : MUTED);
         progress.setVisibility(busy || store.filterRunning ? View.VISIBLE : View.GONE);
-        cancelButton.setVisibility(busy || store.filterRunning ? View.VISIBLE : View.GONE);
+        cancelButton.setVisibility(busy && store.active.cancellable || !busy && store.filterRunning ? View.VISIBLE : View.GONE);
         importButton.setEnabled(!busy && !picking);
         hexButton.setEnabled(!busy && !picking);
         updateInputState();
         Model model = store.model;
         renderInputExpansion();
         renderLoginCode();
-        summary.setText(model == null ? "提取结果" : "已提取 " + model.unique.size() + " 个 GID");
-        summary.setContentDescription(model == null ? "提取结果，尚未导入" : "成功提取 " + model.unique.size() + " 个去重 GID，详细统计在更多菜单中");
+        renderSourceCard();
+        summary.setText(model == null ? "提取结果" : ResultText.title(model.result, model.unique.size()));
+        summary.setContentDescription(model == null ? "提取结果，尚未导入"
+                : "当前显示的解析结果，" + ResultText.title(model.result, model.unique.size()) + "。"
+                        + ResultText.explanation(model.result, model.harSource));
         int warningCount = model == null ? 0 : model.result.warnings.size();
         warningsButton.setVisibility(warningCount > 0 ? View.VISIBLE : View.GONE);
         warningsButton.setText("解析提示");
@@ -1108,6 +1549,7 @@ public final class MainActivity extends AppCompatActivity {
         if (resumed) {
             String notification = store.takeNotice();
             if (notification != null) notice(notification);
+            showPendingImportDialogs();
         }
     }
 
@@ -1130,6 +1572,9 @@ public final class MainActivity extends AppCompatActivity {
         bindingFriends = false;
         if (boundFriends != friends) { boundFriends = friends; friendAdapter.setItems(friends); }
         Model model = store.model;
+        friendEmptyTitle.setText(model == null ? "等待提取 GID" : "当前结果未提取到 GID");
+        friendEmptyDescription.setText(model == null ? "导入 HAR 或粘贴完整 HEX\n仅提取已验证的好友响应；其他数据可查看报文"
+                : ResultText.explanation(model.result, model.harSource) + "\n\n" + ResultText.codeStatus(model.result, model.harSource));
         friendControls.setVisibility(friends.isEmpty() ? View.GONE : View.VISIBLE);
         friendCount.setText(model == null ? "暂无好友" : (store.dedup ? "去重 " : "全部记录 ") + friends.size()
                 + " 条 · 等级降序");
@@ -1144,7 +1589,7 @@ public final class MainActivity extends AppCompatActivity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         try {
             store.pickerOpen = true;
             startActivityForResult(intent, OPEN_HAR);
@@ -1180,7 +1625,7 @@ public final class MainActivity extends AppCompatActivity {
         input.setHint("例如：0A 02 08 01 …");
         field.addView(input, new LinearLayout.LayoutParams(-1, -2));
         content.addView(field, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+        AlertDialog dialog = dialogBuilder()
                 .setTitle("手动 HEX")
                 .setView(content)
                 .setNegativeButton("取消", null)
@@ -1244,8 +1689,12 @@ public final class MainActivity extends AppCompatActivity {
 
     private void showWarnings() {
         if (store.model == null || store.model.result.warnings.isEmpty()) return;
-        StringBuilder value = new StringBuilder("为保护隐私，此处不显示请求地址。未知业务仅保留原始报文，不推断好友字段。\n\n");
-        value.append("本次未接纳的帧：").append(store.model.result.malformed)
+        Core.Result result = store.model.result;
+        StringBuilder value = new StringBuilder("以下提示属于当前显示的解析结果，不显示请求地址。未知业务仅保留原始报文，不推断好友字段。\n\n");
+        value.append("无效或不支持的二进制帧：").append(result.invalidBinaryFrames)
+                .append("\n外层 Protobuf 校验失败：").append(result.invalidProtobufFrames)
+                .append("\n好友头 / 响应结构 / 记录校验失败：").append(result.malformedFriendHeaders)
+                .append(" / ").append(result.malformedFriendResponses).append(" / ").append(result.malformedFriendRecords)
                 .append("\n不支持的文本帧也会被跳过，并不代表超过 16 MiB。\n\n");
         java.util.LinkedHashMap<String, Integer> grouped = new java.util.LinkedHashMap<>();
         for (String warning : store.model.result.warnings) {
@@ -1267,7 +1716,7 @@ public final class MainActivity extends AppCompatActivity {
         value.setPadding(dp(20), dp(14), dp(20), dp(14));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(value);
-        AlertDialog.Builder builder = new MaterialAlertDialogBuilder(this).setTitle("好友与来源")
+        AlertDialog.Builder builder = dialogBuilder().setTitle("好友与来源")
                 .setView(scroll).setNegativeButton("关闭", null);
         final Core.Message origin = store.model == null ? null : store.model.sources.get(sourceKey(friend.connection, friend.entryIndex, friend.messageIndex));
         if (origin != null) builder.setPositiveButton("查看来源报文", (dialog, which) -> showMessage(origin));
@@ -1280,7 +1729,7 @@ public final class MainActivity extends AppCompatActivity {
         text.setPadding(dp(18), dp(12), dp(18), dp(12));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(text);
-        new MaterialAlertDialogBuilder(this).setTitle(title).setView(scroll).setPositiveButton("关闭", null).show();
+        dialogBuilder().setTitle(title).setView(scroll).setPositiveButton("关闭", null).show();
     }
 
     private void showMessage(Core.Message message) {
@@ -1358,6 +1807,7 @@ public final class MainActivity extends AppCompatActivity {
             if (!destroyed) store.closeDetail();
         });
         detailDialog = dialog;
+        protectDialog(dialog);
         dialog.show();
         Window window = dialog.getWindow();
         if (window != null) {
@@ -1539,6 +1989,24 @@ public final class MainActivity extends AppCompatActivity {
         row.setBackgroundResource(out.resourceId); row.setOnClickListener(action); row.setFocusable(true);
         return row;
     }
+    private View settingSwitch(String title, String description, String key, boolean defaultValue,
+            android.widget.CompoundButton.OnCheckedChangeListener listener) {
+        LinearLayout row = row();
+        row.setPadding(dp(16), dp(8), dp(12), dp(8));
+        row.setMinimumHeight(dp(72));
+        LinearLayout labels = column();
+        labels.addView(text(title, 16, TEXT));
+        labels.addView(text(description, 12, MUTED));
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        MaterialSwitch toggle = new MaterialSwitch(this);
+        toggle.setContentDescription(title + "，" + description);
+        toggle.setChecked(preferences.getBoolean(key, defaultValue));
+        toggle.setOnCheckedChangeListener(listener);
+        row.addView(toggle);
+        row.setOnClickListener(v -> toggle.setChecked(!toggle.isChecked()));
+        return row;
+    }
+
     private LinearLayout emptyState(int icon, String title, String description) {
         LinearLayout state = column(); state.setGravity(Gravity.CENTER);
         state.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -1605,10 +2073,18 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private final class HeaderScrollView extends ScrollView {
-        HeaderScrollView(Context context) { super(context); setFillViewport(false); }
+        private final int heightPercent;
+        private final int maxHeightDp;
+        HeaderScrollView(Context context) { this(context, 38, 250); }
+        HeaderScrollView(Context context, int heightPercent, int maxHeightDp) {
+            super(context);
+            this.heightPercent = heightPercent;
+            this.maxHeightDp = maxHeightDp;
+            setFillViewport(false);
+        }
         @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int available = View.MeasureSpec.getSize(heightMeasureSpec);
-            int limit = Math.min(dp(250), Math.max(dp(80), available * 38 / 100));
+            int limit = Math.min(dp(maxHeightDp), Math.max(dp(80), available * heightPercent / 100));
             super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
         }
     }
@@ -1717,6 +2193,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final class Model {
         final Core.Result result;
         final boolean harSource;
+        SourceFile sourceFile;
+        final ImportStatus importStatus;
         final List<Core.Message> messages;
         final List<Core.Friend> occurrences;
         final List<Core.Friend> unique;
@@ -1726,11 +2204,17 @@ public final class MainActivity extends AppCompatActivity {
         final int requests, responses, pushes, unknown;
         final long bytes;
         Model(Core.Result result, Job job, boolean harSource) throws IOException {
+            this(result, job, harSource, null);
+        }
+        Model(Core.Result result, Job job, boolean harSource, SourceFile sourceFile) throws IOException {
             this.result = result;
             this.harSource = harSource;
+            this.sourceFile = sourceFile;
             messages = Collections.unmodifiableList(new ArrayList<>(result.messages));
             job.check();
             unique = Collections.unmodifiableList(Core.uniqueFriends(result.friends));
+            importStatus = new ImportStatus(unique.size(), !result.latestWssCode.isEmpty(), sourceFile != null,
+                    sourceFile != null && sourceFile.deleteSupported);
             ArrayList<Core.Friend> sorted = new ArrayList<>(result.friends);
             Collections.sort(sorted, new Comparator<Core.Friend>() {
                 @Override public int compare(Core.Friend a, Core.Friend b) {
@@ -1797,19 +2281,49 @@ public final class MainActivity extends AppCompatActivity {
         static CopySpec ids(List<Core.Friend> friends, String separator, int limit) { return new CopySpec(null, 0, friends, separator, limit); }
     }
 
+    /** Only in-memory URI/name/fingerprint; none of these fields enter history or Bundle. */
+    private static final class SourceFile {
+        final Uri uri;
+        final String name;
+        final boolean deleteSupported;
+        byte[] fingerprint;
+        String cleanupMessage = "";
+        SourceFile(Uri uri, String name, boolean deleteSupported) {
+            this.uri = uri;
+            this.name = name;
+            this.deleteSupported = deleteSupported;
+        }
+    }
+
+    private static final class DuplicateImport {
+        final SourceFile file;
+        final boolean shared;
+        DuplicateImport(SourceFile file, boolean shared) { this.file = file; this.shared = shared; }
+    }
+
     private interface Work { Outcome run(Job job) throws Exception; }
     private static final class Outcome {
         final Model model;
         final String message;
         final String source;
+        final DuplicateImport duplicate;
         Outcome(Model model, String message) { this(model, message, null); }
-        Outcome(Model model, String message, String source) { this.model = model; this.message = message; this.source = source; }
+        Outcome(Model model, String message, String source) { this(model, message, source, null); }
+        Outcome(Model model, String message, String source, DuplicateImport duplicate) {
+            this.model = model; this.message = message; this.source = source; this.duplicate = duplicate;
+        }
+    }
+    private static final class SourceChangedException extends IOException { }
+    private static final class HistoryChangedException extends IOException {
+        final ImportStatus.History history;
+        HistoryChangedException(ImportStatus.History history) { this.history = history; }
     }
     private static final class ClipboardLimitException extends IOException { }
 
     private static final class Job {
         final boolean export;
         final String label;
+        boolean cancellable = true;
         volatile boolean cancelled;
         volatile Closeable resource;
         volatile Future<?> future;
@@ -1834,6 +2348,24 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
+    private static final class ShareRequest {
+        static final int MAX_FILES = 16;
+        final List<Uri> uris;
+        final String text;
+        final ImportText.Kind kind;
+        int selected;
+        ShareRequest(List<Uri> uris) {
+            this.uris = Collections.unmodifiableList(new ArrayList<>(uris));
+            this.text = "";
+            this.kind = ImportText.Kind.EMPTY;
+        }
+        ShareRequest(String text, ImportText.Kind kind) {
+            this.uris = Collections.emptyList();
+            this.text = text;
+            this.kind = kind;
+        }
+    }
+
     /** Retained work owner. Holds only application Context and a weak Activity observer. */
     private static final class Store {
         private static final int CLIPBOARD_CHARS = 240000;
@@ -1845,6 +2377,7 @@ public final class MainActivity extends AppCompatActivity {
         java.lang.ref.WeakReference<MainActivity> observer = new java.lang.ref.WeakReference<>(null);
         volatile boolean closed;
         volatile Job active;
+        Runnable pendingSensitiveClipboardClear;
         volatile int filterVersion;
         volatile int detailVersion;
         Future<?> filterFuture;
@@ -1855,6 +2388,9 @@ public final class MainActivity extends AppCompatActivity {
         boolean filterRunning;
         boolean pickerOpen;
         ExportSpec pendingExport;
+        ShareRequest pendingShare;
+        DuplicateImport pendingDuplicate;
+        final Map<String, String> importedFiles = new HashMap<>();
         int tab = 1;
         int destination = NAV_HOME;
         boolean inputExpanded = true;
@@ -1862,6 +2398,7 @@ public final class MainActivity extends AppCompatActivity {
         final HistoryStore history;
         List<HistoryStore.Record> historyRecords = Collections.emptyList();
         boolean historyLoading;
+        int historyMutations;
         String historyError;
         boolean dedup = true;
         boolean newline;
@@ -1891,7 +2428,7 @@ public final class MainActivity extends AppCompatActivity {
             worker.submit(() -> {
                 try {
                     final List<HistoryStore.Record> records = history.load();
-                    post(() -> { historyRecords = records; historyLoading = false; historyError = null; changed(); });
+                    post(() -> { historyRecords = records; syncCurrentHistory(); historyLoading = false; historyError = null; changed(); });
                 } catch (Exception failure) {
                     post(() -> { historyLoading = false; historyError = "历史暂不可读取，原文件已保留。当前解析和导出仍可使用。"; changed(); });
                 }
@@ -1904,40 +2441,115 @@ public final class MainActivity extends AppCompatActivity {
                 try {
                     ArrayList<String> ids = new ArrayList<>(accepted.unique.size());
                     for (Core.Friend friend : accepted.unique) ids.add(friend.id);
-                    history.add(source, ids);
-                    final List<HistoryStore.Record> records = history.load();
-                    post(() -> { historyRecords = records; historyLoading = false; historyError = null; changed(); });
+                    final HistoryStore.Record saved = history.add(source, ids);
+                    // A refresh failure does not turn a completed atomic commit into a failed save.
+                    List<HistoryStore.Record> loaded;
+                    try { loaded = history.load(); } catch (IOException refreshFailure) { loaded = null; }
+                    final List<HistoryStore.Record> records = loaded;
+                    post(() -> {
+                        accepted.importStatus.historySaved(saved.id);
+                        if (accepted.sourceFile != null)
+                            importedFiles.put(ImportFingerprint.key(accepted.sourceFile.fingerprint), saved.id);
+                        if (records != null) { historyRecords = records; syncCurrentHistory(); }
+                        historyLoading = false;
+                        historyError = records == null ? "本次 GID 已保存，但历史列表暂未刷新，请稍后重试。" : null;
+                        changed();
+                    });
                 } catch (Exception failure) {
-                    post(() -> { historyError = "本次历史保存失败，当前结果仍可复制和导出，原历史文件已保留。";
-                        notification = historyError; changed(); });
+                    post(() -> {
+                        accepted.importStatus.historyFailed();
+                        historyLoading = false;
+                        historyError = "本次历史保存失败，当前结果仍可复制和导出，原历史文件已保留。";
+                        notification = historyError; changed();
+                    });
                 }
             });
         }
 
+        void syncCurrentHistory() {
+            if (model == null || model.importStatus.history != ImportStatus.History.SAVED) return;
+            for (HistoryStore.Record record : historyRecords)
+                if (record.id.equals(model.importStatus.historyId)) return;
+            model.importStatus.historyRemoved();
+        }
+
+        HistoryStore.Record duplicateHistory(SourceFile file) {
+            String id = importedFiles.get(ImportFingerprint.key(file.fingerprint));
+            if (id != null) for (HistoryStore.Record record : historyRecords) if (record.id.equals(id)) return record;
+            return null;
+        }
+
         void deleteHistory(final String id) {
             if (closed) return;
+            historyMutations++; changed();
             worker.submit(() -> {
                 try {
                     history.delete(id);
                     final List<HistoryStore.Record> records = history.load();
-                    post(() -> { historyRecords = records; historyError = null; notification = "已删除这条历史"; changed(); });
+                    post(() -> { historyMutations--; historyRecords = records; syncCurrentHistory(); historyError = null; notification = "已删除这条历史"; changed(); });
                 } catch (Exception failure) {
-                    post(() -> { historyError = "历史删除失败，原文件已保留。"; notification = historyError; changed(); });
+                    post(() -> { historyMutations--; historyError = "历史删除失败，请刷新列表核对。当前解析结果仍可使用。"; notification = historyError; changed(); });
                 }
             });
         }
 
         void clearHistory() {
             if (closed) return;
+            historyMutations++; changed();
             worker.submit(() -> {
                 try {
                     history.clear();
                     final List<HistoryStore.Record> records = history.load();
-                    post(() -> { historyRecords = records; historyError = null; notification = "历史记录已清理"; changed(); });
+                    post(() -> { historyMutations--; historyRecords = records; syncCurrentHistory(); historyError = null; notification = "历史记录已清理"; changed(); });
                 } catch (Exception failure) {
-                    post(() -> { historyError = "历史清理失败，原文件已保留。"; notification = historyError; changed(); });
+                    post(() -> { historyMutations--; historyError = "历史清理失败，请刷新列表核对。当前解析结果仍可使用。"; notification = historyError; changed(); });
                 }
             });
+        }
+
+        void cancelSensitiveClipboardClear() {
+            Runnable pending = pendingSensitiveClipboardClear;
+            pendingSensitiveClipboardClear = null;
+            if (pending != null) main.removeCallbacks(pending);
+        }
+
+        boolean copySensitiveCode(String code, boolean autoClear) {
+            if (code == null || code.isEmpty()) return false;
+            cancelSensitiveClipboardClear();
+            ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) return false;
+            final String label = "friendhar-sensitive-" + UUID.randomUUID().toString();
+            final byte[] fingerprint = SecurityDisplay.fingerprint(code);
+            try {
+                ClipData clip = ClipData.newPlainText(label, code);
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                clip.getDescription().setExtras(extras);
+                clipboard.setPrimaryClip(clip);
+                if (autoClear) {
+                    pendingSensitiveClipboardClear = new Runnable() {
+                        @Override public void run() {
+                            if (pendingSensitiveClipboardClear != this) return;
+                            pendingSensitiveClipboardClear = null;
+                            try {
+                                ClipData current = clipboard.getPrimaryClip();
+                                CharSequence currentLabel = current == null ? null : current.getDescription().getLabel();
+                                CharSequence currentText = current == null || current.getItemCount() != 1
+                                        ? null : current.getItemAt(0).getText();
+                                if (SecurityDisplay.ownsClipboard(label, fingerprint, currentLabel, currentText)) {
+                                    if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip();
+                                    else clipboard.setPrimaryClip(ClipData.newPlainText("", ""));
+                                }
+                            } catch (RuntimeException ignored) { /* Clipboard is system-owned and best-effort. */ }
+                        }
+                    };
+                    main.postDelayed(pendingSensitiveClipboardClear, 60_000L);
+                }
+                return true;
+            } catch (RuntimeException failure) {
+                cancelSensitiveClipboardClear();
+                return false;
+            }
         }
 
         void copyIds(final List<String> ids, final String separator) {
@@ -2010,21 +2622,156 @@ public final class MainActivity extends AppCompatActivity {
         String takeNotice() { String value = notification; notification = null; return value; }
         void report(String value, boolean failed) { feedback = value; error = failed; notification = value; changed(); }
 
-        void importHar(final Uri uri) {
-            start("正在流式读取 HAR", false, new Work() {
-                @Override public Outcome run(Job job) throws Exception {
-                    job.check();
-                    Core.Result result;
-                    InputStream stream = context.getContentResolver().openInputStream(uri);
-                    if (stream == null) throw new IOException("no input");
-                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8), 65536)) {
-                        job.bind(stream);
-                        result = Core.readHar(reader);
-                        job.check();
-                    } finally { job.resource = null; }
-                    Model parsed = new Model(result, job, true);
-                    return new Outcome(parsed, importSummary(parsed, false), "HAR");
+        void importSharedFile(final Uri uri) { importFile(uri, true, null); }
+        void importHar(final Uri uri) { importFile(uri, false, null); }
+
+        SourceFile describeSource(Uri uri, Job job) throws IOException {
+            job.check();
+            if (uri == null || !"content".equals(uri.getScheme())) throw new SecurityException("content URI required");
+            String name = null;
+            boolean document = DocumentsContract.isDocumentUri(context, uri);
+            boolean supportsDelete = false;
+            try (Cursor cursor = context.getContentResolver().query(uri, document
+                    ? new String[]{OpenableColumns.DISPLAY_NAME, DocumentsContract.Document.COLUMN_FLAGS}
+                    : new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (nameColumn >= 0 && !cursor.isNull(nameColumn)) name = cursor.getString(nameColumn);
+                    int flagsColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS);
+                    if (flagsColumn >= 0 && !cursor.isNull(flagsColumn)) supportsDelete =
+                            (cursor.getLong(flagsColumn) & DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0;
                 }
+            } catch (RuntimeException metadataUnavailable) {
+                // Missing metadata must not break parsing or imply deletion support.
+            }
+            boolean writeGranted = context.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            job.check();
+            String displayName = ImportFingerprint.safeDisplayName(name);
+            boolean named = name != null && !name.trim().isEmpty() && !"所选文件".equals(displayName);
+            return new SourceFile(uri, displayName, named && document && supportsDelete && writeGranted);
+        }
+
+        byte[] fingerprintSource(Uri uri, Job job) throws IOException {
+            InputStream stream = context.getContentResolver().openInputStream(uri);
+            if (stream == null) throw new IOException("no input");
+            try (InputStream owned = stream) {
+                job.bind(owned);
+                byte[] fingerprint = ImportFingerprint.read(owned);
+                job.check();
+                return fingerprint;
+            } finally { job.resource = null; }
+        }
+
+        void importFile(final Uri uri, final boolean shared, final byte[] confirmedFingerprint) {
+            // Worker receives a snapshot: only main-thread accepted imports enter this session map.
+            final Map<String, String> seen = new HashMap<>(importedFiles);
+            if (model != null) model.importStatus.promptPending = false;
+            pendingDuplicate = null;
+            start("正在核对并读取" + (shared ? "分享文件" : " HAR 文件"), false, job -> {
+                final SourceFile file = describeSource(uri, job);
+                byte[] expected = confirmedFingerprint;
+                if (expected == null && !seen.isEmpty()) {
+                    expected = fingerprintSource(uri, job);
+                    if (seen.containsKey(ImportFingerprint.key(expected))) {
+                        file.fingerprint = expected;
+                        return new Outcome(null, "这份文件在本次使用中已处理过，请选择查看结果或仍然导入。",
+                                null, new DuplicateImport(file, shared));
+                    }
+                }
+                MessageDigest digest;
+                try { digest = MessageDigest.getInstance("SHA-256"); }
+                catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+                InputStream stream = context.getContentResolver().openInputStream(uri);
+                if (stream == null) throw new IOException("no input");
+                Core.Result result;
+                boolean har;
+                try (DigestInputStream bytes = new DigestInputStream(stream, digest);
+                        BufferedReader reader = new BufferedReader(ImportText.utf8Reader(bytes), 65536)) {
+                    job.bind(bytes);
+                    if (shared) {
+                        ImportText.Parsed parsed = ImportText.readSharedFile(reader);
+                        result = parsed.result;
+                        har = parsed.har;
+                    } else { result = Core.readHar(reader); har = true; }
+                    job.check();
+                } finally { job.resource = null; }
+                file.fingerprint = digest.digest();
+                if (expected != null && !ImportFingerprint.same(expected, file.fingerprint)) throw new SourceChangedException();
+                Model parsed = new Model(result, job, har, file);
+                return new Outcome(parsed, importSummary(parsed, !har), har ? "HAR" : "HEX");
+            });
+        }
+
+        /** Invoked only by the explicit positive action of the current source confirmation. */
+        void deleteSource(final Model expectedModel) {
+            if (closed || active != null || pickerOpen || model != expectedModel || expectedModel.sourceFile == null
+                    || pendingDuplicate != null || pendingShare != null || historyMutations > 0
+                    || !expectedModel.importStatus.beginDelete()) return;
+            final SourceFile file = expectedModel.sourceFile;
+            final ImportStatus.History confirmedHistory = expectedModel.importStatus.history;
+            final String confirmedRecord = expectedModel.importStatus.historyId;
+            final Job job = new Job(false, "正在核对并删除已确认的源文件");
+            job.cancellable = false;
+            active = job; busyLabel = job.label; error = false; changed();
+            job.future = worker.submit(() -> {
+                ImportStatus.Cleanup result = ImportStatus.Cleanup.UNSUPPORTED;
+                String message;
+                ImportStatus.History historyUpdate = null;
+                boolean providerCalled = false;
+                try {
+                    SourceFile fresh = describeSource(file.uri, job);
+                    if (!fresh.deleteSupported) {
+                        message = "未执行删除：来源不支持删除或写入授权已失效。源文件已保留，请到文件管理器清理。";
+                    } else if (!file.name.equals(fresh.name) || !ImportFingerprint.same(file.fingerprint, fingerprintSource(file.uri, job))) {
+                        result = ImportStatus.Cleanup.CHANGED;
+                        message = "未执行删除：源文件内容已变化，请重新导入后再确认。";
+                    } else {
+                        if (confirmedHistory == ImportStatus.History.SAVED) {
+                            List<HistoryStore.Record> records;
+                            try { records = history.load(); }
+                            catch (IOException unavailable) { throw new HistoryChangedException(ImportStatus.History.UNVERIFIED); }
+                            boolean present = false;
+                            for (HistoryStore.Record record : records)
+                                if (record.id.equals(confirmedRecord)) { present = true; break; }
+                            if (!present) throw new HistoryChangedException(ImportStatus.History.REMOVED);
+                        }
+                        // No cancellation or automatic retry after crossing the provider boundary.
+                        providerCalled = true;
+                        boolean deleted = DocumentsContract.deleteDocument(context.getContentResolver(), file.uri);
+                        result = deleted ? ImportStatus.Cleanup.DELETED : ImportStatus.Cleanup.UNCONFIRMED;
+                        message = deleted ? "源文件已删除；当前结果仍可使用。"
+                                : "文件来源未确认删除成功。请到文件管理器核对，本应用不会自动重试。";
+                    }
+                } catch (HistoryChangedException changedHistory) {
+                    result = ImportStatus.Cleanup.AVAILABLE;
+                    historyUpdate = changedHistory.history;
+                    message = "未执行删除：历史保存状态已变化或暂不可核对。请先复制或导出，再重新确认。";
+                } catch (Exception failure) {
+                    result = providerCalled ? ImportStatus.Cleanup.UNCONFIRMED : ImportStatus.Cleanup.UNSUPPORTED;
+                    message = providerCalled ? "删除结果未能确认。请到文件管理器核对，本应用不会自动重试。"
+                            : "未执行删除：无法读取或核对源文件。请到文件管理器检查文件和授权。";
+                } catch (OutOfMemoryError memory) {
+                    result = providerCalled ? ImportStatus.Cleanup.UNCONFIRMED : ImportStatus.Cleanup.UNSUPPORTED;
+                    message = providerCalled ? "删除结果未能确认，请到文件管理器核对。"
+                            : "未执行删除：可用内存不足，源文件已保留。";
+                }
+                final ImportStatus.Cleanup completed = result;
+                final ImportStatus.History verifiedHistory = historyUpdate;
+                final String notice = message;
+                post(() -> {
+                    if (active != job) return;
+                    active = null;
+                    expectedModel.importStatus.cleanup = completed;
+                    if (verifiedHistory != null) {
+                        expectedModel.importStatus.history = verifiedHistory;
+                        if (verifiedHistory == ImportStatus.History.REMOVED) expectedModel.importStatus.historyId = null;
+                    }
+                    file.cleanupMessage = notice;
+                    feedback = notice; notification = notice;
+                    error = completed != ImportStatus.Cleanup.DELETED;
+                    changed();
+                });
             });
         }
 
@@ -2048,11 +2795,8 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         static String importSummary(Model model, boolean manual) {
-            if (model.messages.isEmpty() && !model.result.latestWssCode.isEmpty())
-                return "已提取最新 WSS 登录 code；未发现可保留的好友报文。";
-            if (model.messages.isEmpty()) return manual ? "未产生可查看的报文。请检查完整 HEX。" : "读取完成，但未找到可保留的目标报文；查看解析提示或检查 HAR 的 WebSocket 数据。";
-            if (model.unique.isEmpty()) return "解析完成；未发现已验证好友。报文仍可查看、复制完整 HEX 或导出。";
-            return "解析完成：" + model.messages.size() + " 条报文，" + model.unique.size() + " 位去重好友。";
+            return ResultText.title(model.result, model.unique.size()) + "。"
+                    + ResultText.explanation(model.result, model.harSource);
         }
 
         void start(final String label, boolean export, final Work work) {
@@ -2073,9 +2817,13 @@ public final class MainActivity extends AppCompatActivity {
                                 if (outcome.model != null) {
                                     cancelFilter(); closeDetail();
                                     model = outcome.model; filtered = model.messages; filter = new Filter();
-                                    inputExpanded = false;
+                                    inputExpanded = !model.importStatus.useful();
+                                    destination = NAV_HOME;
+                                    if (model.sourceFile != null)
+                                        importedFiles.put(ImportFingerprint.key(model.sourceFile.fingerprint), "");
                                     remember(model, outcome.source);
                                 }
+                                pendingDuplicate = outcome.duplicate;
                                 feedback = outcome.message; error = false; notification = outcome.message;
                                 changed();
                             }
@@ -2100,7 +2848,26 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         static String friendlyInputFailure(Exception failure) {
-            // Translate only exact, non-sensitive validation messages; never surface arbitrary provider / parser text.
+            // Translate typed errors and fixed validation messages; never surface provider / input text.
+            if (failure instanceof SourceChangedException)
+                return "文件内容在核对或确认后发生变化，本次未导入且未删除。请重新选择文件，原有结果已保留。";
+            if (failure instanceof ImportText.InputException) {
+                switch (((ImportText.InputException) failure).reason) {
+                    case EMPTY: return "分享文件为空，请重新选择包含完整 HAR 或 HEX 的文件。";
+                    case URL: return "分享文件中是链接，请导入完整 HAR JSON 或 HEX 文本。";
+                    case TEXT_TOO_LARGE: return "分享的 HEX 文本超过 2097152 字符上限，请拆分报文；大 HAR 可直接分享文件。";
+                }
+            }
+            if (failure instanceof Core.HarFormatException) {
+                switch (((Core.HarFormatException) failure).reason) {
+                    case MISSING_LOG: return "这是 JSON，但缺少 HAR 的 log 对象。请从捕获工具导出完整 HAR。";
+                    case MISSING_ENTRIES: return "HAR 的 log 中缺少 entries 数组。请重新导出包含连接记录的 HAR。";
+                    case INVALID_STRUCTURE: return "HAR 的 log / entries 类型或结构不符合格式，请重新导出完整 HAR。";
+                    case JSON_SYNTAX: return "HAR 的 JSON 损坏或未完整导出，请重新选择完整文件。";
+                }
+            }
+            if (failure instanceof java.nio.charset.CharacterCodingException)
+                return "所选文件不是有效 UTF-8 文本，请导出 UTF-8 HAR JSON 或 HEX。";
             String reason = failure.getMessage();
             if ("HEX requires an even digit count".equals(reason)) return "HEX 位数为奇数。每个字节需要两位十六进制字符，请检查是否遗漏。";
             if ("Invalid HEX character".equals(reason)) return "HEX 包含非法字符。只保留 0–9、A–F、空白及合法的 0x 前缀。";
@@ -2131,6 +2898,10 @@ public final class MainActivity extends AppCompatActivity {
 
         void cancelWork() {
             Job job = active;
+            if (job != null && !job.cancellable) {
+                report("正在等待文件来源完成已确认的删除，请到完成后核对结果。", false);
+                return;
+            }
             if (job != null) {
                 active = null;
                 job.cancel();
@@ -2388,20 +3159,23 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         void clear() {
+            if (active != null && !active.cancellable) { report("源文件删除尚未返回结果，请等待完成后再清空。", false); return; }
             cancelWork(); cancelFilter(); closeDetail();
             model = null; filtered = Collections.emptyList(); filter = new Filter();
-            pendingExport = null;
+            pendingExport = null; pendingShare = null; pendingDuplicate = null;
             feedback = "已清空解析数据。系统剪贴板和已导出的文件由系统单独管理。";
             notification = feedback; error = false; changed();
         }
 
         void dispose() {
             closed = true;
+            cancelSensitiveClipboardClear();
             Job job = active;
             active = null;
-            if (job != null) job.cancel();
+            if (job != null && job.cancellable) job.cancel();
             cancelFilter(); closeDetail();
-            pendingExport = null; model = null; filtered = Collections.emptyList(); observer.clear();
+            pendingExport = null; pendingShare = null; pendingDuplicate = null;
+            importedFiles.clear(); model = null; filtered = Collections.emptyList(); observer.clear();
             main.removeCallbacksAndMessages(null);
             // Complete already accepted local-history commits before the worker exits.
             worker.shutdown();
