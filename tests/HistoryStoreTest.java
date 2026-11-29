@@ -42,6 +42,7 @@ public final class HistoryStoreTest {
             testRoundTrip(root.resolve("roundtrip"));
             testInputValidation(root.resolve("inputs"));
             testDeleteAndClear(root.resolve("delete"));
+            testDeleteAll(root.resolve("delete-all"));
             testRecordLimit(root.resolve("record-limit"));
             testDiskLimitAndLargestRecord(root.resolve("disk-limit"));
             testCorruptionPreserved(root.resolve("corruption"));
@@ -185,6 +186,34 @@ public final class HistoryStoreTest {
         equal(after.id, store(directory).load().get(0).id, "add after clear works");
     }
 
+    private static void testDeleteAll(Path directory) throws Exception {
+        final HistoryStore store = store(directory);
+        Record oldest = store.add("HAR", ids("10000"));
+        Record second = store.add("HEX", ids("20000"));
+        Record third = store.add("HAR", ids("30000"));
+        Record newest = store.add("HEX", ids("40000"));
+        Path file = directory.resolve(FILE_NAME);
+        byte[] original = Files.readAllBytes(file);
+        equal(0, store.deleteAll(Collections.<String>emptyList()), "empty batch is a no-op");
+        sameBytes(original, file, "empty batch preserves exact snapshot");
+        inputFailure(() -> store.deleteAll(null), "null batch rejected");
+        inputFailure(() -> store.deleteAll(Collections.nCopies(HistoryStore.MAX_RECORDS + 1, oldest.id)),
+                "oversized batch rejected before storage access");
+        inputFailure(() -> store.deleteAll(ids(oldest.id, "not-a-record-id")), "invalid batch ID rejected");
+        sameBytes(original, file, "invalid batch leaves snapshot unchanged");
+        String unknown = UUID.randomUUID().toString();
+        equal(2, store.deleteAll(ids(newest.id, second.id, newest.id, unknown)), "batch deletes only distinct matching records");
+        List<Record> remaining = store(directory).load();
+        equal(2, remaining.size(), "batch deletion persists");
+        equal(third.id, remaining.get(0).id, "batch keeps remaining newest-first order");
+        equal(oldest.id, remaining.get(1).id, "batch keeps remaining older record");
+        byte[] afterBatch = Files.readAllBytes(file);
+        equal(0, store.deleteAll(Collections.singletonList(unknown)), "unknown-only batch is a no-op");
+        sameBytes(afterBatch, file, "unknown-only batch preserves exact snapshot");
+        equal(2, store.deleteAll(ids(third.id, oldest.id)), "remaining selected rows deleted");
+        equal(0, store(directory).load().size(), "all selected history removed in one persisted snapshot");
+    }
+
     private static void testRecordLimit(Path directory) throws Exception {
         HistoryStore store = store(directory);
         ArrayList<String> added = new ArrayList<String>();
@@ -248,6 +277,7 @@ public final class HistoryStoreTest {
         ioFailure(() -> store.load(), label + " reported on load");
         ioFailure(() -> store.add("HEX", ids("20000")), label + " blocks add");
         ioFailure(() -> store.delete(recordId), label + " blocks delete");
+        ioFailure(() -> store.deleteAll(Collections.singletonList(recordId)), label + " blocks batch delete");
         ioFailure(() -> store.clear(), label + " blocks clear");
         sameBytes(expected, file, label + " preserved byte-for-byte");
         equal(1L, entryCount(file.getParent()), label + " creates no staging files");
@@ -365,6 +395,7 @@ public final class HistoryStoreTest {
             try {
                 deniedCommit(() -> store.add("HEX", ids("20000")), "failed add reported");
                 deniedCommit(() -> store.delete(record.id), "failed delete reported");
+                deniedCommit(() -> store.deleteAll(Collections.singletonList(record.id)), "failed batch delete reported");
                 deniedCommit(() -> store.clear(), "failed clear reported");
             } finally {
                 System.setSecurityManager(previous);

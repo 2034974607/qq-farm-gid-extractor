@@ -21,6 +21,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -43,7 +44,7 @@ import java.util.zip.CheckedOutputStream;
  * history-v1-*.tmp file; it is never treated as committed history or automatically read.
  *
  * Corrupt, oversized, unsupported or non-regular history is preserved in place and reported as
- * IOException, including from add/delete/clear. Callers must report that error instead of treating
+ * IOException, including from add/delete/deleteAll/clear. Callers must report that error instead of treating
  * it as empty history. This class never silently resets corruption or automatically restores an
  * older snapshot. Methods synchronize one store instance; applications should share that instance
  * for all writers. Independent readers see a complete old or new snapshot during atomic commits.
@@ -194,6 +195,28 @@ public final class HistoryStore {
         ArrayList<Record> next = new ArrayList<Record>(previous.size());
         for (Record record : previous) if (!record.id.equals(id)) next.add(record);
         if (next.size() != previous.size()) commit(next);
+    }
+
+    /** Removes a bounded set of exact canonical record UUIDs in one atomic snapshot commit. */
+    public synchronized int deleteAll(Collection<String> ids) throws IOException {
+        if (ids == null) throw new IllegalArgumentException("Record IDs are required");
+        HashSet<String> selected = new HashSet<String>();
+        int supplied = 0;
+        for (String id : ids) {
+            if (++supplied > MAX_RECORDS) throw new IllegalArgumentException("At most 20 record IDs are allowed");
+            validateRecordId(id);
+            selected.add(id);
+        }
+        if (selected.isEmpty()) return 0;
+        List<Record> previous = load();
+        ArrayList<Record> next = new ArrayList<Record>(previous.size());
+        int removed = 0;
+        for (Record record : previous) {
+            if (selected.contains(record.id)) removed++;
+            else next.add(record);
+        }
+        if (removed > 0) commit(next);
+        return removed;
     }
 
     /** Atomically clears valid history. Corruption is reported and is never silently erased. */

@@ -91,9 +91,11 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import android.os.Parcelable;
@@ -127,6 +129,12 @@ public final class MainActivity extends AppCompatActivity {
     private TextView historyStatus;
     private HistoryAdapter historyAdapter;
     private List<HistoryStore.Record> boundHistory;
+    private MaterialButton historySelectAllButton;
+    private MaterialButton historyDeleteSelectedButton;
+    private MaterialButton historyCancelSelectionButton;
+    private LinearLayout historySelectionActions;
+    private boolean historySelectionMode;
+    private final Set<String> selectedHistoryIds = new LinkedHashSet<String>();
     private Snackbar snackbar;
     private static final int MAX_STATE_DRAFT_CHARS = 32768;
     private boolean ready;
@@ -1000,6 +1008,15 @@ public final class MainActivity extends AppCompatActivity {
         historyStatus = text("正在读取本地历史…", 13, MUTED);
         historyStatus.setPadding(dp(4), dp(8), dp(4), dp(16));
         page.addView(historyStatus);
+        historySelectionActions = row();
+        historySelectAllButton = button("全选", v -> toggleSelectAllHistory());
+        historyDeleteSelectedButton = filledButton("删除选中", v -> confirmDeleteSelectedHistory());
+        historyCancelSelectionButton = iconButton(R.drawable.ic_close, "退出勾选模式", v -> cancelHistorySelectionMode());
+        historySelectionActions.addView(historySelectAllButton, new LinearLayout.LayoutParams(0, -2, 1));
+        historySelectionActions.addView(historyDeleteSelectedButton, new LinearLayout.LayoutParams(0, -2, 1));
+        historySelectionActions.addView(historyCancelSelectionButton);
+        historySelectionActions.setVisibility(View.GONE);
+        page.addView(historySelectionActions, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout content = new FrameLayout(this);
         page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         ListView list = new ListView(this);
@@ -1013,7 +1030,19 @@ public final class MainActivity extends AppCompatActivity {
         content.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         content.addView(list, new FrameLayout.LayoutParams(-1, -1));
         list.setEmptyView(empty);
-        list.setOnItemClickListener((parent, view, position, id) -> showHistory(historyAdapter.items.get(position)));
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position < 0 || position >= historyAdapter.items.size()) return;
+            HistoryStore.Record record = historyAdapter.items.get(position);
+            if (historySelectionMode) toggleHistorySelection(record.id);
+            else showHistory(record);
+        });
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (position < 0 || position >= historyAdapter.items.size()) return false;
+            if (historySelectionMode) return true;
+            if (store.historyLoading || store.historyMutations > 0 || store.historyError != null) return true;
+            beginHistorySelectionMode(historyAdapter.items.get(position).id);
+            return true;
+        });
         return page;
     }
 
@@ -1177,6 +1206,56 @@ public final class MainActivity extends AppCompatActivity {
         store.loadLicenses();
     }
 
+    private void beginHistorySelectionMode(String id) {
+        if (historySelectionMode || store.historyLoading || store.historyMutations > 0
+                || store.historyError != null || store.historyRecords.isEmpty()) return;
+        boolean exists = false;
+        for (HistoryStore.Record record : store.historyRecords) {
+            if (record.id.equals(id)) { exists = true; break; }
+        }
+        if (!exists) return;
+        historySelectionMode = true;
+        selectedHistoryIds.clear();
+        selectedHistoryIds.add(id);
+        renderHistory();
+    }
+
+    private void cancelHistorySelectionMode() {
+        if (!historySelectionMode) return;
+        historySelectionMode = false;
+        selectedHistoryIds.clear();
+        renderHistory();
+    }
+
+    private void toggleSelectAllHistory() {
+        if (!historySelectionMode || store.historyLoading || store.historyMutations > 0 || store.historyError != null) return;
+        boolean allSelected = !store.historyRecords.isEmpty();
+        for (HistoryStore.Record record : store.historyRecords)
+            if (!selectedHistoryIds.contains(record.id)) { allSelected = false; break; }
+        selectedHistoryIds.clear();
+        if (!allSelected) for (HistoryStore.Record record : store.historyRecords) selectedHistoryIds.add(record.id);
+        historyAdapter.notifyDataSetChanged();
+        renderHistory();
+    }
+
+    private void toggleHistorySelection(String id) {
+        if (!historySelectionMode || store.historyLoading || store.historyMutations > 0 || store.historyError != null) return;
+        if (!selectedHistoryIds.add(id)) selectedHistoryIds.remove(id);
+        historyAdapter.notifyDataSetChanged();
+        renderHistory();
+    }
+
+    private void confirmDeleteSelectedHistory() {
+        if (!historySelectionMode || store.historyLoading || store.historyMutations > 0 || store.historyError != null) return;
+        final ArrayList<String> ids = new ArrayList<String>(selectedHistoryIds);
+        if (ids.isEmpty()) { notice("请先勾选要删除的历史记录"); return; }
+        dialogBuilder().setTitle("删除选中的 " + ids.size() + " 条历史？")
+                .setMessage("将永久删除所选记录中保存的 GID。未选中的历史、当前解析结果和已导出文件不受影响。此操作无法撤销。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除 " + ids.size() + " 条", (dialog, which) -> store.deleteHistoryRecords(ids))
+                .show();
+    }
+
     private void confirmClearHistory() {
         dialogBuilder().setTitle("清理所有历史记录？")
                 .setMessage("将删除本机保存的提取历史。当前结果、系统剪贴板和已导出文件不受影响。此操作无法撤销。")
@@ -1266,13 +1345,32 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void renderHistory() {
-        historyStatus.setText(store.historyLoading ? "正在读取本地历史…" : store.historyError != null ? store.historyError
-                : store.historyRecords.size() + " 次提取 · 最多保留 20 次 / 8 MiB · 仅存 GID");
-        historyStatus.setTextColor(store.historyError == null ? MUTED : ERROR);
         if (boundHistory != store.historyRecords) {
             boundHistory = store.historyRecords;
             historyAdapter.setItems(store.historyRecords);
+            LinkedHashSet<String> currentIds = new LinkedHashSet<String>();
+            for (HistoryStore.Record record : store.historyRecords) currentIds.add(record.id);
+            selectedHistoryIds.retainAll(currentIds);
+        } else historyAdapter.notifyDataSetChanged();
+        if (store.historyRecords.isEmpty() && historySelectionMode) {
+            historySelectionMode = false;
+            selectedHistoryIds.clear();
         }
+        String historyCount = store.historyRecords.size() + " 次提取 · 最多保留 20 次 / 8 MiB · 仅存 GID";
+        String historyHint = historySelectionMode
+                ? selectedHistoryIds.size() + " 条已选 · 点按记录切换选择，关闭按钮退出"
+                : "长按任一记录进入勾选";
+        historyStatus.setText(store.historyLoading ? "正在读取本地历史…" : store.historyError != null ? store.historyError
+                : historyCount + "\n" + historyHint);
+        historyStatus.setTextColor(store.historyError == null ? MUTED : ERROR);
+        boolean hasRecords = !store.historyRecords.isEmpty();
+        boolean idle = !store.historyLoading && store.historyMutations == 0 && store.historyError == null;
+        historySelectionActions.setVisibility(historySelectionMode ? View.VISIBLE : View.GONE);
+        boolean allSelected = hasRecords && selectedHistoryIds.size() == store.historyRecords.size();
+        historySelectAllButton.setText(allSelected ? "取消全选" : "全选");
+        historySelectAllButton.setEnabled(idle && hasRecords);
+        historyDeleteSelectedButton.setText("删除选中 (" + selectedHistoryIds.size() + ")");
+        historyDeleteSelectedButton.setEnabled(idle && !selectedHistoryIds.isEmpty());
     }
 
     private void showResultMenu() {
@@ -2120,6 +2218,7 @@ public final class MainActivity extends AppCompatActivity {
             if (recycled == null) { holder = new Row(); recycled = holder.container; recycled.setTag(holder); }
             else holder = (Row) recycled.getTag();
             Core.Friend friend = items.get(position);
+            holder.selection.setVisibility(View.GONE);
             holder.copy.setVisibility(View.VISIBLE);
             holder.copy.setContentDescription("复制 GID " + friend.id);
             holder.copy.setOnClickListener(v -> store.copyIds(Collections.singletonList(friend.id), ","));
@@ -2144,10 +2243,23 @@ public final class MainActivity extends AppCompatActivity {
             else holder = (Row) recycled.getTag();
             HistoryStore.Record record = items.get(position);
             holder.first.setText(record.ids.size() + " 个 GID");
-            holder.second.setText(formatTime(record.createdAt) + "\n" + record.source + " · 点击查看记录");
+            holder.second.setText(formatTime(record.createdAt) + "\n" + record.source
+                    + (historySelectionMode ? " · 点击切换选择" : " · 点击查看，长按勾选"));
+            holder.container.setContentDescription(historySelectionMode
+                    ? "历史记录，" + record.ids.size() + " 个 GID，"
+                        + (selectedHistoryIds.contains(record.id) ? "已选中" : "未选中") + "，点按切换选择"
+                    : "历史记录，" + record.ids.size() + " 个 GID，点按查看，长按进入勾选模式");
             holder.copy.setContentDescription("复制这条历史的全部 GID");
+            holder.copy.setVisibility(historySelectionMode ? View.GONE : View.VISIBLE);
             holder.copy.setOnClickListener(v -> store.copyIds(record.ids, store.newline ? "\n" : ","));
-            holder.container.setOnClickListener(v -> showHistory(record));
+            holder.selection.setVisibility(historySelectionMode ? View.VISIBLE : View.GONE);
+            holder.selection.setContentDescription("选择 " + record.ids.size() + " 个 GID 的历史记录");
+            holder.selection.setOnCheckedChangeListener(null);
+            holder.selection.setChecked(selectedHistoryIds.contains(record.id));
+            holder.selection.setEnabled(!store.historyLoading && store.historyMutations == 0 && store.historyError == null);
+            holder.selection.setOnCheckedChangeListener((button, checked) -> {
+                if (checked != selectedHistoryIds.contains(record.id)) toggleHistorySelection(record.id);
+            });
             return recycled;
         }
     }
@@ -2156,6 +2268,7 @@ public final class MainActivity extends AppCompatActivity {
         final LinearLayout container = row();
         final TextView first = text("", 16, TEXT);
         final TextView second = text("", 12, MUTED);
+        final MaterialCheckBox selection = new MaterialCheckBox(MainActivity.this);
         final MaterialButton copy = iconButton(R.drawable.ic_content_copy, "复制 GID", null);
         Row() {
             container.setPadding(dp(16), dp(12), dp(8), dp(12));
@@ -2167,6 +2280,10 @@ public final class MainActivity extends AppCompatActivity {
             second.setPadding(0, dp(4), 0, 0);
             LinearLayout labels = column(); labels.addView(first); labels.addView(second);
             container.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+            selection.setVisibility(View.GONE);
+            selection.setMinWidth(dp(48));
+            selection.setMinHeight(dp(48));
+            container.addView(selection, new LinearLayout.LayoutParams(dp(48), dp(48)));
             container.addView(copy);
             container.setFocusable(true);
         }
@@ -2490,6 +2607,41 @@ public final class MainActivity extends AppCompatActivity {
                 } catch (Exception failure) {
                     post(() -> { historyMutations--; historyError = "历史删除失败，请刷新列表核对。当前解析结果仍可使用。"; notification = historyError; changed(); });
                 }
+            });
+        }
+
+        void deleteHistoryRecords(List<String> ids) {
+            if (closed || ids == null || ids.isEmpty()) return;
+            final ArrayList<String> requested = new ArrayList<String>(ids);
+            historyMutations++; changed();
+            worker.submit(() -> {
+                final int deleted;
+                try {
+                    deleted = history.deleteAll(requested);
+                } catch (Exception failure) {
+                    post(() -> {
+                        historyMutations--;
+                        historyError = "批量删除未能确认，请刷新历史核对；本应用不会自动重试。";
+                        notification = historyError; changed();
+                    });
+                    return;
+                }
+                List<HistoryStore.Record> loaded = null;
+                try { loaded = history.load(); } catch (Exception refreshFailure) { /* the atomic delete already committed */ }
+                final List<HistoryStore.Record> records = loaded;
+                post(() -> {
+                    historyMutations--;
+                    if (records != null) { historyRecords = records; syncCurrentHistory(); historyError = null; }
+                    else historyError = "批量删除已提交，但历史列表刷新失败，请重新打开历史记录核对。";
+                    notification = records != null ? "已批量删除 " + deleted + " 条历史记录"
+                            : "批量删除已提交，但历史列表刷新失败，请重新打开历史记录核对。";
+                    MainActivity activity = observer.get();
+                    if (activity != null) {
+                        activity.historySelectionMode = false;
+                        activity.selectedHistoryIds.clear();
+                    }
+                    changed();
+                });
             });
         }
 
