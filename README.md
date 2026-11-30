@@ -1,10 +1,12 @@
-# GID 提取 1.1.8
+# GID 提取 1.1.9
 
 面向 QQ Farm 的独立 Android 离线 GID 提取工具。从 Reqable HAR 或完整 Protobuf HEX 中，按消息头的 `friendpb` 命名空间识别目标消息，提取已验证结构的好友 GID、昵称和等级，并保留完整原始报文供检查。
 
-应用使用 Java、`AppCompatActivity` 和 Google Material Components **1.12.0** 的真实 Material 3 控件；不使用 Compose、Gradle 或 WebView。包名仍为 `app.offline.friendhar`，版本号为 `1.1.8`，versionCode 为 `10`。
+应用使用 Java、`AppCompatActivity` 和 Google Material Components **1.12.0** 的真实 Material 3 控件；不使用 Compose、Gradle 或 WebView。包名仍为 `app.offline.friendhar`，版本号为 `1.1.9`，versionCode 为 `11`。
 
-1.1.8 已在 GitHub 发布：[下载 APK](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8.apk) · [源码包](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8-source.zip) · [验收说明](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8-acceptance.md) · [SHA-256 校验清单](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.8/FriendHAR-Offline-1.1.8-SHA256SUMS.txt) · [完整版本页](https://github.com/2034974607/qq-farm-gid-extractor/releases/tag/v1.1.8)
+1.1.9 修复历史卡片的触摸事件接线：卡片直接处理短按与长按，恢复普通点击查看详情；长按文字、空白和复制按钮区域均进入勾选，长按勾选框也消费手势，不在松手时触发额外点击。复制按钮短按保留复制，勾选模式下点按卡片或复选框切换选择。本版不改解析规则、历史格式或存储实现。
+
+1.1.9 为本地修复构建，尚未发布到 GitHub；已发布版本见 [1.1.8 Release](https://github.com/2034974607/qq-farm-gid-extractor/releases/tag/v1.1.8)。1.1.7 的批量删除随 1.1.8 发布，但 1.1.8 的卡片点击 / 长按接线存在用户反馈的问题，由本版修复。
 
 1.1.6 新增导入后的源文件清理：只有提取到 GID 或可用 code 时才主动提示；展示文件名、GID 数量、code 可用性及本次历史保存状态，用户确认后才删除。结果页保留稍后删除入口；空结果保留输入区，有用结果自动收起。会话内按完整文件内容识别重复导入，支持查看当前结果或已有历史 GID，以及仍然导入。
 
@@ -23,7 +25,7 @@
 3. HEX 支持连续数字、空格/换行分隔和 `0x` 前缀。只有完整、已验证的好友响应封包会产生 GID；其他有效 Protobuf 可以查看字段和报文。普通 HTTP/HTTPS 链接会明确提示不联网读取，也不会把链接或任意数字猜成 GID。
 4. 查看 GID 结果，逐条独立复制；也可选择逗号或换行分隔，复制全部或前 500 个 GID，或通过系统文件选择器导出 TXT。去重汇总与全部出现记录、按等级排序及来源信息均保留。
 5. 原始报文入口保留连接、方向、类型和方法筛选，以及字段树、文本、完整 HEX 的查看、复制和 TXT 导出。批量导出逐条保留原顺序和重复报文；大内容可以分页查看，分页不缩短导出内容。连接数、扫描数、目标消息数等详细统计仍可查看。
-6. 成功提取非空 GID 后，「历史」保存该次去重 GID，可查看、复制、导出 TXT 或删除记录；长按任一历史记录进入勾选模式（该条会自动勾选），再逐项点选或全选，确认后一次删除。勾选模式可通过关闭按钮退出。历史不会恢复原始报文或昵称。设置中的「清理历史记录」须确认后执行；释放当前解析结果与清理历史是两个独立操作。
+6. 成功提取非空 GID 后，「历史」保存该次去重 GID，普通短按卡片文字或空白查看详情，右侧复制按钮短按复制全部 GID。长按卡片任意区域（含复制按钮）进入勾选模式，并自动选中该条；再点按卡片或复选框切换选择，也可全选，确认后一次删除。长按勾选框不产生额外切换，关闭按钮退出勾选。历史不会恢复原始报文或昵称。设置中的「清理历史记录」须确认后执行；释放当前解析结果与清理历史是两个独立操作。
 7. 「设置」提供跟随系统、浅色和深色主题。动态取色开关只在 `DynamicColors` 判断设备支持时显示；不支持的设备继续使用应用主题。
 8. 「设置 → 贡献人员」中，每个条目显示对应账号的本地圆形头像，头像与文字整行均可点击：`2034974607` 打开个人 GitHub 主页；`OpenAI` 打开官方 GitHub 主页，并保留 `GPT-6.1-Sol · AI 辅助开发` 标注。「设置 → GitHub 仓库」使用 GitHub 标志，在外部应用打开固定仓库地址。链接不包含 HAR、HEX、GID 或历史记录，外部浏览器的联网行为由浏览器处理。
 9. 「设置 → 更新日志」可离线查看当前与历史版本的主要改动，弹窗可滚动并选择复制文字。应用版本记录不代表对应版本已在 GitHub 发布。
@@ -114,7 +116,7 @@ python3 build.py --test-only --test-har /path/to/capture.har
 
 测试使用 JDK 17；历史存储故障注入依赖该版本仍支持的 SecurityManager。无私有样例时可直接使用 `python3 build.py --test-only` 运行合成数据测试。
 
-成功构建后的目标输出为 `dist/FriendHAR-Offline-1.1.8.apk`。升级需保持包名与原本地签名，构建脚本会复用 `.build/local-signing.p12` 及 `.build/local-signing.pass`；密钥不存在时会新建本地签名。请保管已有密钥和密码，新目录生成的新签名不能直接覆盖安装旧签名应用。源码包不包含这些私钥或密码。
+成功构建后的目标输出为 `dist/FriendHAR-Offline-1.1.9.apk`。升级需保持包名与原本地签名，构建脚本会复用 `.build/local-signing.p12` 及 `.build/local-signing.pass`；密钥不存在时会新建本地签名。请保管已有密钥和密码，新目录生成的新签名不能直接覆盖安装旧签名应用。源码包不包含这些私钥或密码。
 
 APK 和验收说明核实完成后，可用 [package_release.py](<tools/package_release.py>) 生成交付包：
 
@@ -122,13 +124,15 @@ APK 和验收说明核实完成后，可用 [package_release.py](<tools/package_
 python3 tools/package_release.py
 ```
 
-目标源码归档为 `dist/FriendHAR-Offline-1.1.8-source.zip`，另附验收说明和版本专属 `FriendHAR-Offline-1.1.8-SHA256SUMS.txt`。归档包含公共源码、资源、构建脚本、公共依赖 lock / 校验信息、图标来源和上游 LICENSE / NOTICE；排除 `.tools/`、`.build/`、缓存二进制、签名密钥、密码和原始 HAR。源码归档不内嵌 APK。尚无最终安装包时，可用 `python3 tools/package_release.py --source-only` 生成仅供源码审计的 preview，该预览不作为正式交付物。
+目标源码归档为 `dist/FriendHAR-Offline-1.1.9-source.zip`，另附验收说明和版本专属 `FriendHAR-Offline-1.1.9-SHA256SUMS.txt`。归档包含公共源码、资源、构建脚本、公共依赖 lock / 校验信息、图标来源和上游 LICENSE / NOTICE；排除 `.tools/`、`.build/`、缓存二进制、签名密钥、密码和原始 HAR。源码归档不内嵌 APK。尚无最终安装包时，可用 `python3 tools/package_release.py --source-only` 生成仅供源码审计的 preview，该预览不作为正式交付物。
 
 ## 验证状态与验收边界
 
-1.1.8 本轮使用纯合成数据通过 **817 条核心断言、34 条分享 / 显示 / 剪贴板策略断言、33 条文件指纹断言、36 条导入 / 保存 / 清理状态断言、952 条历史存储断言、22 项资源映射测试**；历史并发断言数随调度变化。JVM 测试在禁止 `SocketPermission` 的 JDK 17 环境执行，未使用真实 HAR、GID 或凭据。长按入口已通过编译，但本版尚未完成 Android 实机 UI 验收。
+新增 [test_history_interactions.py](<tests/test_history_interactions.py>) 的 **8 项静态接线回归**：修复版全部通过，指定已发布 1.1.8 源码时能检出原卡片短按 / 长按绑定缺失。默认测试入口已同时运行 30 项 Python 测试（22 项资源 + 8 项接线）；静态回归和编译产物检查不等于 Android 手势或实机 UI 测试。
 
-1.1.4 在构建交付之后，曾在 OPPO PHY120 / Android 17 完成主要合成交互验收，覆盖连接排序、code 编码与复制、HEX、文件选择、深色主题及更新日志。原 1.1.4 构建验收说明中的“未实测”是当时快照；其后续通过结果不能代替 1.1.8 的设备验收。
+1.1.9 本轮完整构建使用纯合成数据通过 **817 条核心断言、34 条分享 / 显示 / 剪贴板策略断言、33 条文件指纹断言、36 条导入 / 保存 / 清理状态断言、767 条历史存储断言、22 项资源映射测试**；历史并发断言数随调度变化。JVM 测试在禁止 `SocketPermission` 的 JDK 17 环境执行，未使用真实 HAR、GID 或凭据。最终 APK 已核对原签名、1.1.9 / code 11、零权限、对齐和 ZIP 完整性；本版尚未完成 Android 实机 UI 验收。
+
+1.1.4 在构建交付之后，曾在 OPPO PHY120 / Android 17 完成主要合成交互验收，覆盖连接排序、code 编码与复制、HEX、文件选择、深色主题及更新日志。原 1.1.4 构建验收说明中的“未实测”是当时快照；其后续通过结果不能代替 1.1.9 的设备验收。
 
 1.1.0 发布时，原始样例的核心 JVM 测试已通过 **345 条断言**：2 条 WSS 连接、268 条扫描消息、14 条目标消息（7 请求 / 7 响应）、41 次好友记录、10 个不同 GID；目标完整字节共 11138。原始字节到 HEX 再还原保持一致。该测试在 JDK 17 禁止所有 SocketPermission 的环境中执行，仅输出数量和结论，不输出真实 GID、昵称或凭据。
 
@@ -138,7 +142,7 @@ python3 tools/package_release.py
 
 资源重建的 22 项 Python 测试通过。完整依赖字节码的资源引用审计覆盖 58 个 JAR、5729 个类和 2384 个运行时 R 字段，校验 146 组最终 styleable 数组与索引；仅忽略 26 个无引用的过期传递资源字段。Material 和 AndroidX 的 R 类采用同一次 AAPT2 最终链接的资源值与 styleable 索引，避免旧 AAR 临时资源顺序错配。相关实现位于 [resource_symbols.py](<tools/resource_symbols.py>)，测试位于 [test_resource_symbols.py](<tests/test_resource_symbols.py>)。
 
-编译仍有依赖注解 `RestrictTo.Scope` 解析警告、兼容 API 弃用提示和 JDK 17 测试 SecurityManager 弃用提示；它们未阻止本轮编译和回归。**1.1.8 尚未安装或完成实机验收**。系统分享的冷 / 热启动、URI 授权、实际 60 秒剪贴板行为、截屏 / 最近任务保护、大字号、横屏与系统回收恢复仍待设备测试。凭证弹窗不恢复已显示状态；待确认分享通过内存保留旋转，进程回收后提示重新分享。只有不超过 32768 字符、仅含 HEX 字符、`x` / `X` 与 ASCII 空白的草稿会写入恢复状态；允许未输入完的 HEX，HAR、URL、其他文本和 code 不写入。完整边界与操作步骤见[验收说明](<验收说明.md>)。
+编译仍有依赖注解 `RestrictTo.Scope` 解析警告、兼容 API 弃用提示和 JDK 17 测试 SecurityManager 弃用提示；它们未阻止本轮编译和回归。**1.1.9 尚未安装或完成实机验收**。系统分享的冷 / 热启动、URI 授权、实际 60 秒剪贴板行为、截屏 / 最近任务保护、大字号、横屏与系统回收恢复仍待设备测试。凭证弹窗不恢复已显示状态；待确认分享通过内存保留旋转，进程回收后提示重新分享。只有不超过 32768 字符、仅含 HEX 字符、`x` / `X` 与 ASCII 空白的草稿会写入恢复状态；允许未输入完的 HEX，HAR、URL、其他文本和 code 不写入。完整边界与操作步骤见[验收说明](<验收说明.md>)。
 
 ## 后续计划
 

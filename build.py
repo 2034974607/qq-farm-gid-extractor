@@ -26,8 +26,8 @@ BUILD = ROOT / '.build'
 TOOLS = ROOT / '.tools'
 DIST = ROOT / 'dist'
 APP_PACKAGE = 'app.offline.friendhar'
-APP_VERSION = '1.1.8'
-APP_VERSION_CODE = '10'
+APP_VERSION = '1.1.9'
+APP_VERSION_CODE = '11'
 
 
 def command(args, **kwargs):
@@ -59,7 +59,7 @@ def clean_outputs(directory, suffix):
 
 def run_tests(test_har):
     command([sys.executable, '-m', 'unittest', 'discover', '-s', ROOT / 'tests',
-             '-p', 'test_resource_symbols.py'])
+             '-p', 'test_*.py'])
     test_classes = BUILD / 'tests'
     clean_outputs(test_classes, '.class')
     sources = [ROOT / 'src/app/offline/friendhar/Core.java',

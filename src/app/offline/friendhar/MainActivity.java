@@ -1030,19 +1030,6 @@ public final class MainActivity extends AppCompatActivity {
         content.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         content.addView(list, new FrameLayout.LayoutParams(-1, -1));
         list.setEmptyView(empty);
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            if (position < 0 || position >= historyAdapter.items.size()) return;
-            HistoryStore.Record record = historyAdapter.items.get(position);
-            if (historySelectionMode) toggleHistorySelection(record.id);
-            else showHistory(record);
-        });
-        list.setOnItemLongClickListener((parent, view, position, id) -> {
-            if (position < 0 || position >= historyAdapter.items.size()) return false;
-            if (historySelectionMode) return true;
-            if (store.historyLoading || store.historyMutations > 0 || store.historyError != null) return true;
-            beginHistorySelectionMode(historyAdapter.items.get(position).id);
-            return true;
-        });
         return page;
     }
 
@@ -1359,7 +1346,7 @@ public final class MainActivity extends AppCompatActivity {
         String historyCount = store.historyRecords.size() + " 次提取 · 最多保留 20 次 / 8 MiB · 仅存 GID";
         String historyHint = historySelectionMode
                 ? selectedHistoryIds.size() + " 条已选 · 点按记录切换选择，关闭按钮退出"
-                : "长按任一记录进入勾选";
+                : "点按卡片查看 · 长按任意位置勾选";
         historyStatus.setText(store.historyLoading ? "正在读取本地历史…" : store.historyError != null ? store.historyError
                 : historyCount + "\n" + historyHint);
         historyStatus.setTextColor(store.historyError == null ? MUTED : ERROR);
@@ -2242,6 +2229,20 @@ public final class MainActivity extends AppCompatActivity {
             if (recycled == null) { holder = new Row(); recycled = holder.container; recycled.setTag(holder); }
             else holder = (Row) recycled.getTag();
             HistoryStore.Record record = items.get(position);
+            // ListView item callbacks are blocked by focusable row controls. Bind
+            // directly to the card and forward child long presses to the same action.
+            holder.container.setOnClickListener(v -> {
+                if (historySelectionMode) toggleHistorySelection(record.id);
+                else showHistory(record);
+            });
+            View.OnLongClickListener selectOnLongPress = v -> {
+                beginHistorySelectionMode(record.id);
+                return true; // Consume the gesture; releasing must not click/copy/toggle.
+            };
+            holder.container.setOnLongClickListener(selectOnLongPress);
+            holder.copy.setOnLongClickListener(selectOnLongPress);
+            holder.selection.setOnLongClickListener(selectOnLongPress);
+            holder.copy.setTooltipText(null); // Long press selects the row, not a tooltip.
             holder.first.setText(record.ids.size() + " 个 GID");
             holder.second.setText(formatTime(record.createdAt) + "\n" + record.source
                     + (historySelectionMode ? " · 点击切换选择" : " · 点击查看，长按勾选"));
