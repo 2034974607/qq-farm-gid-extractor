@@ -6,7 +6,9 @@
 
 1.1.9 修复历史卡片的触摸事件接线：卡片直接处理短按与长按，恢复普通点击查看详情；长按文字、空白和复制按钮区域均进入勾选，长按勾选框也消费手势，不在松手时触发额外点击。复制按钮短按保留复制，勾选模式下点按卡片或复选框切换选择。本版不改解析规则、历史格式或存储实现。
 
-1.1.9 为本地修复构建，尚未发布到 GitHub；已发布版本见 [1.1.8 Release](https://github.com/2034974607/qq-farm-gid-extractor/releases/tag/v1.1.8)。1.1.7 的批量删除随 1.1.8 发布，但 1.1.8 的卡片点击 / 长按接线存在用户反馈的问题，由本版修复。
+1.1.9 已在 GitHub 发布：[下载 APK](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9.apk) · [源码包](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-source.zip) · [构建时验收说明](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-acceptance.md) · [SHA-256 校验清单](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-SHA256SUMS.txt) · [完整版本页](https://github.com/2034974607/qq-farm-gid-extractor/releases/tag/v1.1.9)。用户在发布前已实际测试，并确认所反馈的「长按勾选」与「点击查看」两个问题确实修复；此确认不代表完整 Android UI、TalkBack、生命周期或所有设备验收。1.1.7 的批量删除随 1.1.8 发布，1.1.8 的卡片点击 / 长按接线问题由本版修复。
+
+发布沿用用户测试过的原 APK，未重新构建。`v1.1.9` 源码标签与交付源码 ZIP 的 63 个公共文件逐项一致；main 分支 README 在该标签之后补充本次发布状态及实测反馈。源码 ZIP 和[验收说明](<验收说明.md>)中的「未发布」「尚未实测」等内容保持构建时快照，后续状态以本段与 Release 说明为准。Release 验收说明使用英文附件名，文件内容不变，校验清单已使用对应名称。
 
 1.1.6 新增导入后的源文件清理：只有提取到 GID 或可用 code 时才主动提示；展示文件名、GID 数量、code 可用性及本次历史保存状态，用户确认后才删除。结果页保留稍后删除入口；空结果保留输入区，有用结果自动收起。会话内按完整文件内容识别重复导入，支持查看当前结果或已有历史 GID，以及仍然导入。
 
@@ -130,7 +132,7 @@ python3 tools/package_release.py
 
 新增 [test_history_interactions.py](<tests/test_history_interactions.py>) 的 **8 项静态接线回归**：修复版全部通过，指定已发布 1.1.8 源码时能检出原卡片短按 / 长按绑定缺失。默认测试入口已同时运行 30 项 Python 测试（22 项资源 + 8 项接线）；静态回归和编译产物检查不等于 Android 手势或实机 UI 测试。
 
-1.1.9 本轮完整构建使用纯合成数据通过 **817 条核心断言、34 条分享 / 显示 / 剪贴板策略断言、33 条文件指纹断言、36 条导入 / 保存 / 清理状态断言、767 条历史存储断言、22 项资源映射测试**；历史并发断言数随调度变化。JVM 测试在禁止 `SocketPermission` 的 JDK 17 环境执行，未使用真实 HAR、GID 或凭据。最终 APK 已核对原签名、1.1.9 / code 11、零权限、对齐和 ZIP 完整性；本版尚未完成 Android 实机 UI 验收。
+1.1.9 本轮完整构建使用纯合成数据通过 **817 条核心断言、34 条分享 / 显示 / 剪贴板策略断言、33 条文件指纹断言、36 条导入 / 保存 / 清理状态断言、767 条历史存储断言、22 项资源映射测试**；历史并发断言数随调度变化。JVM 测试在禁止 `SocketPermission` 的 JDK 17 环境执行，未使用真实 HAR、GID 或凭据。最终 APK 已核对原签名、1.1.9 / code 11、零权限、对齐和 ZIP 完整性。交付后，用户已实测确认历史卡片长按勾选与普通点击查看修复；其余设备 UI 行为未作全面验收。
 
 1.1.4 在构建交付之后，曾在 OPPO PHY120 / Android 17 完成主要合成交互验收，覆盖连接排序、code 编码与复制、HEX、文件选择、深色主题及更新日志。原 1.1.4 构建验收说明中的“未实测”是当时快照；其后续通过结果不能代替 1.1.9 的设备验收。
 
@@ -142,7 +144,7 @@ python3 tools/package_release.py
 
 资源重建的 22 项 Python 测试通过。完整依赖字节码的资源引用审计覆盖 58 个 JAR、5729 个类和 2384 个运行时 R 字段，校验 146 组最终 styleable 数组与索引；仅忽略 26 个无引用的过期传递资源字段。Material 和 AndroidX 的 R 类采用同一次 AAPT2 最终链接的资源值与 styleable 索引，避免旧 AAR 临时资源顺序错配。相关实现位于 [resource_symbols.py](<tools/resource_symbols.py>)，测试位于 [test_resource_symbols.py](<tests/test_resource_symbols.py>)。
 
-编译仍有依赖注解 `RestrictTo.Scope` 解析警告、兼容 API 弃用提示和 JDK 17 测试 SecurityManager 弃用提示；它们未阻止本轮编译和回归。**1.1.9 尚未安装或完成实机验收**。系统分享的冷 / 热启动、URI 授权、实际 60 秒剪贴板行为、截屏 / 最近任务保护、大字号、横屏与系统回收恢复仍待设备测试。凭证弹窗不恢复已显示状态；待确认分享通过内存保留旋转，进程回收后提示重新分享。只有不超过 32768 字符、仅含 HEX 字符、`x` / `X` 与 ASCII 空白的草稿会写入恢复状态；允许未输入完的 HEX，HAR、URL、其他文本和 code 不写入。完整边界与操作步骤见[验收说明](<验收说明.md>)。
+编译仍有依赖注解 `RestrictTo.Scope` 解析警告、兼容 API 弃用提示和 JDK 17 测试 SecurityManager 弃用提示；它们未阻止本轮编译和回归。**用户已确认本次反馈的两项历史交互修复，其余设备验收仍未完成**。系统分享的冷 / 热启动、URI 授权、实际 60 秒剪贴板行为、截屏 / 最近任务保护、大字号、横屏与系统回收恢复仍待设备测试。凭证弹窗不恢复已显示状态；待确认分享通过内存保留旋转，进程回收后提示重新分享。只有不超过 32768 字符、仅含 HEX 字符、`x` / `X` 与 ASCII 空白的草稿会写入恢复状态；允许未输入完的 HEX，HAR、URL、其他文本和 code 不写入。完整边界与操作步骤见[验收说明](<验收说明.md>)。
 
 ## 后续计划
 
