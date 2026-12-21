@@ -115,6 +115,8 @@ public final class MainActivity extends AppCompatActivity {
     private CoordinatorLayout coordinator;
     private FrameLayout destinations;
     private LinearLayout homePage;
+    private ScrollView homePageScroll;
+    private FrameLayout homeResultsPane;
     private LinearLayout historyPage;
     private LinearLayout settingsPage;
     private BottomNavigationView navigation;
@@ -497,7 +499,11 @@ public final class MainActivity extends AppCompatActivity {
         homePage = column();
         homePage.setPadding(dp(16), 0, dp(16), 0);
         homePage.setId(View.generateViewId());
-        HeaderScrollView homeHeaderScroll = new HeaderScrollView(this, 55, 320);
+        homePageScroll = new ScrollView(this);
+        homePageScroll.setFillViewport(false);
+        homePageScroll.setVerticalScrollBarEnabled(true);
+        homePageScroll.setClipToPadding(false);
+        LinearLayout pageContent = column();
         LinearLayout homeHeader = column();
         homeHeader.addView(buildInputArea(), new LinearLayout.LayoutParams(-1, -2));
         homeHeader.addView(buildLoginCodeCard(), new LinearLayout.LayoutParams(-1, -2));
@@ -513,17 +519,20 @@ public final class MainActivity extends AppCompatActivity {
         resultHeading.addView(warningsButton);
         resultHeading.addView(iconButton(R.drawable.ic_more_horiz, "解析统计与清空结果", v -> showResultMenu()));
         homeHeader.addView(resultHeading);
-        homeHeaderScroll.addView(homeHeader, new ScrollView.LayoutParams(-1, -2));
-        homePage.addView(homeHeaderScroll, new LinearLayout.LayoutParams(-1, -2));
+        pageContent.addView(homeHeader, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout tabs = row();
         tabs.setPadding(0, 0, 0, dp(4));
         friendsTab = button("GID 结果", v -> { store.tab = 1; renderTabs(); });
         messagesTab = button("详细报文", v -> { store.tab = 0; renderTabs(); });
         addEqual(tabs, friendsTab); addEqual(tabs, messagesTab);
-        homePage.addView(tabs);
+        pageContent.addView(tabs);
         FrameLayout content = new FrameLayout(this);
-        homePage.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        homeResultsPane = content;
+        pageContent.addView(content, new LinearLayout.LayoutParams(-1, dp(1)));
+        homePageScroll.addView(pageContent, new ScrollView.LayoutParams(-1, -2));
+        homePage.addView(homePageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        homePageScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> fitHomeResultsToViewport());
         messagePage = buildMessagePage();
         friendPage = buildFriendPage();
         content.addView(messagePage, new FrameLayout.LayoutParams(-1, -1));
@@ -548,6 +557,21 @@ public final class MainActivity extends AppCompatActivity {
         });
         root.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
         renderNavigation();
+    }
+
+    private void fitHomeResultsToViewport() {
+        if (homePageScroll == null || homeResultsPane == null) return;
+        int height = homePageScroll.getHeight();
+        if (height <= 0) return;
+        ViewGroup.LayoutParams params = homeResultsPane.getLayoutParams();
+        if (params.height != height) {
+            params.height = height;
+            homeResultsPane.setLayoutParams(params);
+        }
+    }
+
+    private void relayPageScroll(float deltaY) {
+        if (homePageScroll != null) homePageScroll.scrollBy(0, Math.round(deltaY));
     }
 
     private View buildInputArea() {
@@ -1439,7 +1463,7 @@ public final class MainActivity extends AppCompatActivity {
         });
         tools.addView(exportMessagesButton);
         page.addView(tools);
-        ListView list = new ListView(this);
+        ListView list = new NestedListView(this);
         list.setDividerHeight(dp(1));
         list.setFastScrollEnabled(true);
         list.setClipToPadding(false);
@@ -1509,7 +1533,7 @@ public final class MainActivity extends AppCompatActivity {
         controls.addView(advanced);
         FrameLayout results = new FrameLayout(this);
         page.addView(results, new LinearLayout.LayoutParams(-1, 0, 1));
-        ListView list = new ListView(this);
+        ListView list = new NestedListView(this);
         list.setFastScrollEnabled(true);
         list.setDivider(null); list.setDividerHeight(dp(8));
         list.setClipToPadding(false); list.setPadding(0, dp(4), 0, dp(8));
@@ -2157,15 +2181,115 @@ public final class MainActivity extends AppCompatActivity {
         content.requestApplyInsets();
     }
 
+    private final class NestedListView extends ListView {
+        private float startTouchY;
+        private float lastTouchY;
+        private float pendingEdgeScroll;
+        private boolean passingToPage;
+        NestedListView(Context context) { super(context); }
+        @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+            android.view.ViewParent parent = getParent();
+            if (parent != null) {
+                int action = event.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    startTouchY = lastTouchY = event.getRawY();
+                    pendingEdgeScroll = 0;
+                    passingToPage = false;
+                    parent.requestDisallowInterceptTouchEvent(true);
+                } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                    float currentY = event.getRawY();
+                    if (passingToPage) {
+                        relayPageScroll(lastTouchY - currentY);
+                        lastTouchY = currentY;
+                        return true;
+                    }
+                    boolean contentDown = currentY < lastTouchY;
+                    boolean canScroll = canScrollVertically(contentDown ? 1 : -1);
+                    if (canScroll) pendingEdgeScroll = 0;
+                    else pendingEdgeScroll += lastTouchY - currentY;
+                    if (!canScroll && Math.abs(currentY - startTouchY) > dp(8)) {
+                        passingToPage = true;
+                        relayPageScroll(pendingEdgeScroll);
+                        pendingEdgeScroll = 0;
+                        android.view.MotionEvent cancel = android.view.MotionEvent.obtain(event);
+                        cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                        lastTouchY = currentY;
+                        return true;
+                    }
+                    parent.requestDisallowInterceptTouchEvent(true);
+                    lastTouchY = currentY;
+                } else if (action == android.view.MotionEvent.ACTION_UP
+                        || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    boolean wasPassingToPage = passingToPage;
+                    passingToPage = false;
+                    pendingEdgeScroll = 0;
+                    parent.requestDisallowInterceptTouchEvent(false);
+                    if (wasPassingToPage) return true;
+                }
+            }
+            return super.dispatchTouchEvent(event);
+        }
+    }
+
     private final class HeaderScrollView extends ScrollView {
         private final int heightPercent;
         private final int maxHeightDp;
+        private float startTouchY;
+        private float lastTouchY;
+        private float pendingEdgeScroll;
+        private boolean passingToPage;
         HeaderScrollView(Context context) { this(context, 38, 250); }
         HeaderScrollView(Context context, int heightPercent, int maxHeightDp) {
             super(context);
             this.heightPercent = heightPercent;
             this.maxHeightDp = maxHeightDp;
             setFillViewport(false);
+        }
+        @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+            android.view.ViewParent parent = getParent();
+            if (parent != null) {
+                int action = event.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    startTouchY = lastTouchY = event.getRawY();
+                    pendingEdgeScroll = 0;
+                    passingToPage = false;
+                    parent.requestDisallowInterceptTouchEvent(true);
+                } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                    float currentY = event.getRawY();
+                    if (passingToPage) {
+                        relayPageScroll(lastTouchY - currentY);
+                        lastTouchY = currentY;
+                        return true;
+                    }
+                    boolean contentDown = currentY < lastTouchY;
+                    boolean canScroll = canScrollVertically(contentDown ? 1 : -1);
+                    if (canScroll) pendingEdgeScroll = 0;
+                    else pendingEdgeScroll += lastTouchY - currentY;
+                    if (!canScroll && Math.abs(currentY - startTouchY) > dp(8)) {
+                        passingToPage = true;
+                        relayPageScroll(pendingEdgeScroll);
+                        pendingEdgeScroll = 0;
+                        android.view.MotionEvent cancel = android.view.MotionEvent.obtain(event);
+                        cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                        lastTouchY = currentY;
+                        return true;
+                    }
+                    parent.requestDisallowInterceptTouchEvent(true);
+                    lastTouchY = currentY;
+                } else if (action == android.view.MotionEvent.ACTION_UP
+                        || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    boolean wasPassingToPage = passingToPage;
+                    passingToPage = false;
+                    pendingEdgeScroll = 0;
+                    parent.requestDisallowInterceptTouchEvent(false);
+                    if (wasPassingToPage) return true;
+                }
+            }
+            return super.dispatchTouchEvent(event);
         }
         @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int available = View.MeasureSpec.getSize(heightMeasureSpec);

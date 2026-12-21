@@ -10,7 +10,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
-VERSION = '1.1.9'
+VERSION = '1.2.0'
+VERSION_CODE = '15'
 PREFIX = 'FriendHAR-Offline-' + VERSION
 APK = DIST / (PREFIX + '.apk')
 SOURCE = DIST / (PREFIX + '-source.zip')
@@ -142,7 +143,7 @@ def validate_manifest():
     android = '{http://schemas.android.com/apk/res/android}'
     manifest = ET.fromstring((ROOT / 'AndroidManifest.xml').read_bytes())
     if (manifest.get('package') != 'app.offline.friendhar'
-            or manifest.get(android + 'versionCode') != '11'
+            or manifest.get(android + 'versionCode') != VERSION_CODE
             or manifest.get(android + 'versionName') != VERSION
             or any(node.tag.rsplit('}', 1)[-1].startswith('uses-permission') for node in manifest)):
         raise RuntimeError('Unexpected release identity/version/permissions in manifest')
@@ -168,7 +169,7 @@ def main():
             or digest(APK) not in report_text or '待生成安装包后更新' in report_text):
         raise RuntimeError('Finish and verify the current release build report before packaging')
     package_source(SOURCE, include_report=True)
-    report_copy = DIST / (PREFIX + '-验收说明.md')
+    report_copy = DIST / (PREFIX + '-acceptance.md')
     shutil.copyfile(REPORT, report_copy)
     deliverables = [APK, SOURCE, report_copy]
     checksums = DIST / (PREFIX + '-SHA256SUMS.txt')

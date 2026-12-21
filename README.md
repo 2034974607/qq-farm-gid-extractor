@@ -1,12 +1,12 @@
-# GID 提取 1.1.9
+# GID 提取 1.2.0
 
 面向 QQ Farm 的独立 Android 离线 GID 提取工具。从 Reqable HAR 或完整 Protobuf HEX 中，按消息头的 `friendpb` 命名空间识别目标消息，提取已验证结构的好友 GID、昵称和等级，并保留完整原始报文供检查。
 
-应用使用 Java、`AppCompatActivity` 和 Google Material Components **1.12.0** 的真实 Material 3 控件；不使用 Compose、Gradle 或 WebView。包名仍为 `app.offline.friendhar`，版本号为 `1.1.9`，versionCode 为 `11`。
+应用使用 Java、`AppCompatActivity` 和 Google Material Components **1.12.0** 的真实 Material 3 控件；不使用 Compose、Gradle 或 WebView。包名仍为 `app.offline.friendhar`，版本号为 `1.2.0`，versionCode 为 `15`。
 
-1.1.9 修复历史卡片的触摸事件接线：卡片直接处理短按与长按，恢复普通点击查看详情；长按文字、空白和复制按钮区域均进入勾选，长按勾选框也消费手势，不在松手时触发额外点击。复制按钮短按保留复制，勾选模式下点按卡片或复选框切换选择。本版不改解析规则、历史格式或存储实现。
+1.2.0 修复提取页整体滚动与 GID / 报文长列表独立滚动的边缘接续；使用屏幕坐标计算触摸位移，避免外层页面移动时子控件局部坐标反馈引起抖动。解析规则、历史格式和存储实现不变。
 
-1.1.9 已在 GitHub 发布：[下载 APK](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9.apk) · [源码包](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-source.zip) · [构建时验收说明](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-acceptance.md) · [SHA-256 校验清单](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-SHA256SUMS.txt) · [完整版本页](https://github.com/2034974607/qq-farm-gid-extractor/releases/tag/v1.1.9)。用户在发布前已实际测试，并确认所反馈的「长按勾选」与「点击查看」两个问题确实修复；此确认不代表完整 Android UI、TalkBack、生命周期或所有设备验收。1.1.7 的批量删除随 1.1.8 发布，1.1.8 的卡片点击 / 长按接线问题由本版修复。
+1.2.0/code15 已构建并通过本轮提取页列表到外层滚动的实机交接检查；当前 README 为构建时快照，尚未创建 GitHub v1.2.0 Release。1.1.9 已在 GitHub 发布：[下载 APK](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9.apk) · [源码包](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-source.zip) · [构建时验收说明](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-acceptance.md) · [SHA-256 校验清单](https://github.com/2034974607/qq-farm-gid-extractor/releases/download/v1.1.9/FriendHAR-Offline-1.1.9-SHA256SUMS.txt) · [完整版本页](https://github.com/2034974607/qq-farm-gid-extractor/releases/tag/v1.1.9)。用户在发布前已实际测试，并确认所反馈的「长按勾选」与「点击查看」两个问题确实修复；此确认不代表完整 Android UI、TalkBack、生命周期或所有设备验收。1.1.7 的批量删除随 1.1.8 发布，1.1.8 的卡片点击 / 长按接线问题由本版修复。
 
 发布沿用用户测试过的原 APK，未重新构建。`v1.1.9` 源码标签与交付源码 ZIP 的 63 个公共文件逐项一致；main 分支 README 在该标签之后补充本次发布状态及实测反馈。源码 ZIP 和[验收说明](<验收说明.md>)中的「未发布」「尚未实测」等内容保持构建时快照，后续状态以本段与 Release 说明为准。Release 验收说明使用英文附件名，文件内容不变，校验清单已使用对应名称。
 
@@ -118,7 +118,7 @@ python3 build.py --test-only --test-har /path/to/capture.har
 
 测试使用 JDK 17；历史存储故障注入依赖该版本仍支持的 SecurityManager。无私有样例时可直接使用 `python3 build.py --test-only` 运行合成数据测试。
 
-成功构建后的目标输出为 `dist/FriendHAR-Offline-1.1.9.apk`。升级需保持包名与原本地签名，构建脚本会复用 `.build/local-signing.p12` 及 `.build/local-signing.pass`；密钥不存在时会新建本地签名。请保管已有密钥和密码，新目录生成的新签名不能直接覆盖安装旧签名应用。源码包不包含这些私钥或密码。
+成功构建后的目标输出为 `dist/FriendHAR-Offline-1.2.0.apk`。升级需保持包名与原本地签名，构建脚本会复用 `.build/local-signing.p12` 及 `.build/local-signing.pass`；密钥不存在时会新建本地签名。请保管已有密钥和密码，新目录生成的新签名不能直接覆盖安装旧签名应用。源码包不包含这些私钥或密码。
 
 APK 和验收说明核实完成后，可用 [package_release.py](<tools/package_release.py>) 生成交付包：
 
@@ -126,11 +126,13 @@ APK 和验收说明核实完成后，可用 [package_release.py](<tools/package_
 python3 tools/package_release.py
 ```
 
-目标源码归档为 `dist/FriendHAR-Offline-1.1.9-source.zip`，另附验收说明和版本专属 `FriendHAR-Offline-1.1.9-SHA256SUMS.txt`。归档包含公共源码、资源、构建脚本、公共依赖 lock / 校验信息、图标来源和上游 LICENSE / NOTICE；排除 `.tools/`、`.build/`、缓存二进制、签名密钥、密码和原始 HAR。源码归档不内嵌 APK。尚无最终安装包时，可用 `python3 tools/package_release.py --source-only` 生成仅供源码审计的 preview，该预览不作为正式交付物。
+目标源码归档为 `dist/FriendHAR-Offline-1.2.0-source.zip`，另附验收说明和版本专属 `FriendHAR-Offline-1.2.0-SHA256SUMS.txt`。归档包含公共源码、资源、构建脚本、公共依赖 lock / 校验信息、图标来源和上游 LICENSE / NOTICE；排除 `.tools/`、`.build/`、缓存二进制、签名密钥、密码和原始 HAR。源码归档不内嵌 APK。尚无最终安装包时，可用 `python3 tools/package_release.py --source-only` 生成仅供源码审计的 preview，该预览不作为正式交付物。
 
 ## 验证状态与验收边界
 
-新增 [test_history_interactions.py](<tests/test_history_interactions.py>) 的 **8 项静态接线回归**：修复版全部通过，指定已发布 1.1.8 源码时能检出原卡片短按 / 长按绑定缺失。默认测试入口已同时运行 30 项 Python 测试（22 项资源 + 8 项接线）；静态回归和编译产物检查不等于 Android 手势或实机 UI 测试。
+1.2.0 新增 [test_extraction_layout.py](<tests/test_extraction_layout.py>) 的嵌套滚动接线回归，检查外层页面、内层列表及屏幕坐标手势；34 项 Python 测试在两个工作区通过。实机检查确认 GID 列表实际移动，内层到边后继续滑动能带动外层；这不代表所有设备或页面均已验收。
+
+1.2.0 最终 APK 为 5,084,711 字节，versionCode 15，SHA-256：`d30ab6f0cfd730dde9c7fa0fa8501fb37e868da5f721284f226a79bf69ad301f`。完整构建通过 817 条核心断言、34 条策略断言、33 条指纹断言、36 条导入状态断言及 941 条历史存储断言；签名 v2 / v3、zipalign、零权限与 ZIP 完整性检查通过。
 
 1.1.9 本轮完整构建使用纯合成数据通过 **817 条核心断言、34 条分享 / 显示 / 剪贴板策略断言、33 条文件指纹断言、36 条导入 / 保存 / 清理状态断言、767 条历史存储断言、22 项资源映射测试**；历史并发断言数随调度变化。JVM 测试在禁止 `SocketPermission` 的 JDK 17 环境执行，未使用真实 HAR、GID 或凭据。最终 APK 已核对原签名、1.1.9 / code 11、零权限、对齐和 ZIP 完整性。交付后，用户已实测确认历史卡片长按勾选与普通点击查看修复；其余设备 UI 行为未作全面验收。
 
